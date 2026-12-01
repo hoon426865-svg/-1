@@ -8,7 +8,7 @@ import { collectPages } from './worker-pages.js';
 import { renderPasskeyLogin, authorizePasskeyOperation, showEnrollmentInvite, clearEnrollmentInvites } from './passkeys.js';
 import { attendanceStartTime } from './attendance-report.js';
 import { reportAuthFailure } from './auth-diagnostics.js';
-import { mountNavigation, resetNavigation, menuItems } from './navigation.js';
+import { mountNavigation, resetNavigation, menuItems, navIcon } from './navigation.js';
 import { captureDrafts, restoreDrafts, acceptForm, hasDrafts } from './drafts.js';
 
 const screen = document.querySelector('#screen');
@@ -122,7 +122,7 @@ function renderSetup() {
   });
 }
 function renderAccount() {
-  account.innerHTML = `<span>${esc(me.login)} · ${me.role === 'admin' ? '관리자' : '직원'}</span><button class="secondary" id="refresh">새로고침</button><button class="secondary" id="logout">로그아웃</button>`;
+  account.innerHTML = `<span class="account-identity"><span class="account-avatar" aria-hidden="true">${esc(me.login.slice(0,1).toUpperCase())}</span><span class="account-name">${esc(me.login)}<span class="account-role">${me.role === 'admin' ? '관리자' : '직원'}</span></span></span><button class="secondary" id="refresh">새로고침</button><button class="secondary" id="logout">로그아웃</button>`;
   document.querySelector('#refresh').onclick = () => load().catch(error => notice(error.message));
   document.querySelector('#logout').onclick = async () => {
     if (hasDrafts(screen) && !confirm('작성 중인 내용이 있습니다. 내용을 버리고 로그아웃할까요?')) return;
@@ -256,9 +256,20 @@ function stat(label, value) { return `<div class="stat"><span>${label}</span><st
 function attendanceLabel(record) { return !record ? '미출근' : !record.out ? '근무 중' : needsReview(record) ? '야근 검토' : '퇴근 완료'; }
 function attendanceBadge(record) { return `<span class="badge ${!record?'neutral':!record.out?'green':needsReview(record)?'amber':'neutral'}">${attendanceLabel(record)}</span>`; }
 function heading(title,description) { return `<div class="page-heading"><div><h1 tabindex="-1">${title}</h1><p>${esc(description)}</p></div></div>`; }
+function homeMetric(label,value,{unit='',icon='reports',tone='',status=false}={}) {
+  const display=typeof value==='number'?value.toLocaleString('ko-KR'):value;
+  return `<div class="stat ${tone}"><span>${esc(label)}</span><span class="metric-icon" aria-hidden="true">${navIcon(icon)}</span><strong${status?' class="status-value"':''}>${esc(display)}${unit?`<small>${esc(unit)}</small>`:''}</strong></div>`;
+}
 function home(person) {
   const admin=me.role==='admin',today=state.attendance.filter(r=>r.date===state.today),sum=totals(state.production,state.today);
-  return `<div data-page="home" hidden>${heading('홈',`${person?person.name+' · ':''}${state.today} 오늘의 업무 현황`)}<section class="card"><h2>오늘의 현황</h2><div class="home-stats">${admin?stat('출근 인원',today.length):`<div class="stat"><span>내 출퇴근</span><strong class="status-value">${attendanceLabel(today[0])}</strong></div>`}${stat('양품',sum.good)}${stat('불량',sum.bad)}${admin?stat('야근 검토',today.filter(needsReview).length):`<div class="stat"><span>기본집계 시작</span><strong>${time(attendanceStartTime(today[0]))}</strong></div>`}</div></section><section class="card"><h2>자주 쓰는 기능</h2><div class="quick-links">${menuItems.filter(item=>['attendance','production','materials','quality','requests',...(admin?['employees','reports']:[])].includes(item.id)&&(!item.permission||me.operations?.[item.permission])).map(item=>`<a href="#${item.id}"><strong>${item.label}</strong><span>${item.description|| ({employees:'직원 정보와 계정 관리',reports:'월간·연간 내역 조회',materials:'도번으로 입고 · 재고 확인',quality:'AS 납품 검사 · 부품 입고 검사'}[item.id]||'업무 화면 열기')}</span></a>`).join('')}</div></section></div>`;
+  const metrics=[
+    admin?homeMetric('출근 인원',today.length,{unit:'명',icon:'employees'}):homeMetric('내 출퇴근',attendanceLabel(today[0]),{icon:'attendance',status:true}),
+    homeMetric('양품',sum.good,{unit:'개',icon:'production',tone:'metric-good'}),
+    homeMetric('불량',sum.bad,{unit:'개',icon:'quality',tone:'metric-bad'}),
+    admin?homeMetric('야근 검토',today.filter(needsReview).length,{unit:'건',icon:'requests',tone:'metric-review'}):homeMetric('기본집계 시작',attendanceStartTime(today[0])?.slice(0,5)||'—',{icon:'attendance'}),
+  ].join('');
+  const links=menuItems.filter(item=>['attendance','production','materials','quality','requests',...(admin?['employees','reports']:[])].includes(item.id)&&(!item.permission||me.operations?.[item.permission])).map(item=>`<a href="#${item.id}"><span class="quick-icon" aria-hidden="true">${navIcon(item.id)}</span><span class="quick-content"><strong>${item.label}</strong><span class="quick-description">${item.description||({employees:'직원 정보와 계정 관리',reports:'월간·연간 내역 조회',materials:'도번으로 입고 · 재고 확인',quality:'AS 납품 검사 · 부품 입고 검사'}[item.id]||'업무 화면 열기')}</span></span><span class="quick-arrow" aria-hidden="true">›</span></a>`).join('');
+  return `<div data-page="home" hidden>${heading('홈',`${person?person.name+' · ':''}${state.today} 오늘의 업무 현황`)}<section class="card overview-card"><div class="section-heading"><h2>오늘의 현황</h2><span class="overview-date">${navIcon('attendance')}한국 시간 기준</span></div><div class="home-stats">${metrics}</div></section><section class="card"><h2>자주 쓰는 기능</h2><div class="quick-links">${links}</div></section></div>`;
 }
 function renderEmployee() {
   const person = state.employees.find(item => item.id === me.employeeId);

@@ -35,6 +35,11 @@ jobs:
             private/ui-navigation-*/admin-desktop.png
             private/ui-navigation-*/admin-mobile.png
             private/ui-navigation-*/employee-mobile.png
+            private/ui-navigation-*/admin-mobile-menu.png
+            private/ui-navigation-*/employee-mobile-menu.png
+            private/ui-navigation-*/admin-report.png
+            private/ui-navigation-*/login-desktop.png
+            private/ui-navigation-*/login-mobile.png
           if-no-files-found: ignore
           retention-days: 3
       - name: Package the tested Worker and static assets

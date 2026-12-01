@@ -21,12 +21,19 @@ test('카테고리 화면: 실제 브라우저·권한·입력 보존·반응형
     const admin=await (await browser.newContext({viewport:{width:1440,height:1000}})).newPage();
     const employee=await (await browser.newContext({viewport:{width:1440,height:1000}})).newPage();
     for(const page of [admin,employee]) {page.on('pageerror',error=>errors.push(error.message));page.setDefaultTimeout(10000);}
+    const capture=async(page,name,fullPage=true)=>{
+      await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
+      await page.screenshot({path:resolve(screenshots,name),fullPage});
+    };
     const nav=async(page,id)=>{
       if(await page.locator('#menu-toggle').isVisible())await page.locator('#menu-toggle').click();
       await page.locator(`#app-navigation a[href="#${id}"]`).click();
       await page.locator(`[data-page="${id}"]`).waitFor({state:'visible'});
       assert.equal(await page.locator('[data-page]:visible').count(),1);
       assert.equal(await page.locator('#app-navigation [aria-current="page"]').getAttribute('href'),'#'+id);
+      const label=await page.locator('#app-navigation [aria-current="page"] .nav-label').textContent();
+      assert.equal(await page.locator('#workspace-page').textContent(),label);
+      assert.equal(await page.title(),label+' · 온워크');
     };
     const openSimpleProduction=async page=>{
       const details=page.locator('.legacy-production');
@@ -48,11 +55,18 @@ test('카테고리 화면: 실제 브라우저·권한·입력 보존·반응형
     await second.call('/api/attendance',{action:'in'});
     await second.call('/api/production',{taskId:'t1',good:314,bad:2,requestKey:f.key()});
     await second.call('/api/work-requests',{type:'absence',startDate:'2026-09-29',endDate:'2026-09-29',allDay:true,reason:'다른 직원 비공개 신청'});
+    await admin.goto(f.config.origin);await admin.locator('#login-form').waitFor();
+    assert.equal(await admin.locator('#workspace-location').isVisible(),false);
+    await capture(admin,'login-desktop.png');
+    await admin.setViewportSize({width:390,height:844});await capture(admin,'login-mobile.png');
+    await admin.setViewportSize({width:1440,height:1000});
     await login(admin,'ADMIN');await login(employee,'001');
 
     await t.test('관리자 9개·직원 5개 메뉴와 서버 권한·본인 기록',async()=>{
       assert.equal(await admin.locator('#app-navigation a').count(),9);
       assert.equal(await employee.locator('#app-navigation a').count(),5);
+      assert.equal(await admin.locator('#app-navigation a svg.nav-icon[aria-hidden="true"]').count(),9);
+      assert.equal(await employee.locator('#app-navigation a svg.nav-icon[aria-hidden="true"]').count(),5);
       assert.equal(await employee.locator('[data-page=employees],[data-page=reports]').count(),0);
       assert.equal(await admin.locator('.quick-links [href="#materials"],.quick-links [href="#quality"]').count(),2);
       assert.equal(await employee.locator('.quick-links [href="#materials"],.quick-links [href="#quality"]').count(),0);
@@ -70,7 +84,7 @@ test('카테고리 화면: 실제 브라우저·권한·입력 보존·반응형
       }
       assert.equal(await employee.locator('.legacy-production').evaluate(node=>node.open),false);
       assert.equal(await employee.locator('#production-form [name=good]').isVisible(),false);
-      await nav(admin,'home');await admin.screenshot({path:resolve(screenshots,'admin-desktop.png'),fullPage:true});
+      await nav(admin,'home');await capture(admin,'admin-desktop.png');
     });
 
     await t.test('메뉴·조회·앱 새로고침에서 직원 입력과 관리자 입력 유지',async()=>{
@@ -172,7 +186,7 @@ test('카테고리 화면: 실제 브라우저·권한·입력 보존·반응형
       await admin.locator('#report-result [data-history]').click();
       await admin.locator('[data-page=reports] [data-work-history] h3').waitFor();
       assert.equal(await admin.locator('[data-page=requests]').isVisible(),false);
-      await admin.screenshot({path:resolve(screenshots,'admin-report.png'),fullPage:true});
+      await capture(admin,'admin-report.png');
       // A report already opened in another category must follow later decisions.
       await nav(admin,'requests');
       await decision.locator('[name=comment]').fill('재검토 검증');await decision.locator('button').click();
@@ -232,9 +246,14 @@ test('카테고리 화면: 실제 브라우저·권한·입력 보존·반응형
         assert.equal(await page.locator('#app-navigation a').first().isVisible(),false);
         const ids=role==='admin'?['home','attendance','production','requests','employees','reports','settings']:['home','attendance','production','requests','settings'];
         for(const id of ids){await nav(page,id);assert.equal(await page.locator('#menu-toggle').getAttribute('aria-expanded'),'false');assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,role+':'+id);}
-        await nav(page,'home');await page.screenshot({path:resolve(screenshots,role+'-mobile.png'),fullPage:true});
-        await page.locator('#menu-toggle').click();await page.keyboard.press('Escape');
+        await nav(page,'home');await capture(page,role+'-mobile.png');
+        await page.locator('#menu-toggle').click();
+        assert.equal(await page.locator('#app-navigation [aria-current="page"]').evaluate(node=>node===document.activeElement),true);
+        assert.equal(await page.locator('main').evaluate(node=>node.inert),true);
+        await capture(page,role+'-mobile-menu.png',false);await page.keyboard.press('Escape');
         assert.equal(await page.locator('#menu-toggle').getAttribute('aria-expanded'),'false');
+        assert.equal(await page.locator('#menu-toggle').evaluate(node=>node===document.activeElement),true);
+        assert.equal(await page.locator('main').evaluate(node=>node.inert),false);
         await page.setViewportSize({width:320,height:740});
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
         await page.setViewportSize({width:1440,height:1000});
