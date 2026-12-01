@@ -6,18 +6,28 @@ Run during cutover after disabling writes in the old application.
 import argparse, hashlib, json, os, pathlib, sqlite3
 
 PERSISTENT = ['schema_version','employees','tasks','users','attendance','production','overtime','audit','initial_setup','work_requests','work_request_history']
-ATTENDANCE = ['attendance_policies','attendance_originals','attendance_adjustments','attendance_finalizations','test_reset_backups','ops_permissions','ops_items','ops_runs','ops_lots','ops_movements','ops_inspections','ops_requests','ops_deliveries','ops_delivery_inspections']
+ATTENDANCE = ['attendance_policies','attendance_originals','attendance_adjustments','attendance_finalizations','test_reset_backups','ops_permissions','ops_items','ops_runs','ops_lots','ops_movements','ops_inspections','ops_requests','ops_deliveries','ops_delivery_inspections','form_drafts']
 VOLATILE = ['sessions','qr_challenges','qr_uses','deletion_confirmations','login_limits']
 
-def table_manifest(db, table):
+def table_manifest(db, table, selected_columns=None):
     columns = [r[1] for r in db.execute('PRAGMA table_info("'+table+'")')]
     if not columns:
         raise ValueError('Missing required table: '+table)
-    rows = list(db.execute('SELECT * FROM "'+table+'" ORDER BY '+','.join('"'+c+'"' for c in columns)))
+    if selected_columns is not None:
+        if not isinstance(selected_columns,list) or not selected_columns or len(set(selected_columns))!=len(selected_columns) or any(not isinstance(c,str) or c not in columns for c in selected_columns):
+            raise ValueError('Source columns are missing or invalid: '+table)
+        extra=set(columns)-set(selected_columns)
+        # The only supported additive source/target shape difference is the
+        # checklist column introduced in 0010. It must retain its empty default.
+        if extra and (table!='ops_items' or extra!={'checklist'} or db.execute("SELECT 1 FROM ops_items WHERE checklist!='[]' OR checklist IS NULL LIMIT 1").fetchone()):
+            raise ValueError('Unexpected target-only column data: '+table)
+        columns=selected_columns
+    names=','.join('"'+c.replace('"','""')+'"' for c in columns)
+    rows = list(db.execute('SELECT '+names+' FROM "'+table+'" ORDER BY '+names))
     payload = json.dumps([columns,rows],ensure_ascii=False,separators=(',',':')).encode()
     return {'rows':len(rows),'sha256':hashlib.sha256(payload).hexdigest()}
 
-def manifest(db, selected=None):
+def manifest(db, selected=None, selected_columns=None):
     if db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok' or list(db.execute('PRAGMA foreign_key_check')):
         raise ValueError('SQLite integrity/foreign key validation failed')
     if db.execute('SELECT MAX(version) FROM schema_version').fetchone()[0] != 1:
@@ -27,7 +37,7 @@ def manifest(db, selected=None):
         if not re.fullmatch('[a-f0-9]{32}:[a-f0-9]{128}',stored):
             raise ValueError('Unsupported account hash; do not reset or weaken passwords')
     selected = selected or PERSISTENT + [t for t in ATTENDANCE if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(t,)).fetchone()]
-    return {table:table_manifest(db,table) for table in selected}
+    return {table:table_manifest(db,table,selected_columns.get(table) if selected_columns else None) for table in selected}
 
 def export(source, destination):
     source=pathlib.Path(source).resolve(strict=True)
@@ -47,7 +57,10 @@ def export(source, destination):
         if len(site_ids)>1:
             raise ValueError('Multiple site IDs need an explicit migration mapping; records were not modified')
         digest=hashlib.sha256(snapshot.read_bytes()).hexdigest()
-        report={'format':1,'source_sha256':digest,'tables':tables,'excluded_ephemeral_tables':VOLATILE,'site_ids':site_ids}
+        table_columns={table:[r[1] for r in copy.execute('PRAGMA table_info("'+table+'")')] for table in tables}
+        # Account-owned unfinished work (including expiry/tombstone versions)
+        # is persistent business data; no session or authentication data is kept.
+        report={'format':2,'source_sha256':digest,'tables':tables,'table_columns':table_columns,'excluded_ephemeral_tables':VOLATILE,'site_ids':site_ids}
         (destination/'manifest.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
         # The guard refuses nonempty destinations; never INSERT OR REPLACE.
         selected=list(tables)

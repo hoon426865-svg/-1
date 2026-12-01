@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('upgrade', ROOT / 'scripts/prepare-operations-upgrade.py')
@@ -43,10 +44,10 @@ class OperationsUpgradeTests(unittest.TestCase):
     def apply_to_fixture(self, name):
         self.db.executescript((self.root / name / 'migration.sql').read_text())
 
-    def test_stage_six_backfills_seven_through_nine_preserving_existing_rows(self):
+    def test_stage_six_backfills_seven_through_eleven_preserving_existing_rows(self):
         before = {name: upgrade.digest(self.db, name) for name in ['users', 'employees', 'production', 'audit', 'sessions', 'worker_revision']}
         report = self.run_plan()
-        self.assertEqual(report['pending_migrations'], ['0007_test_data_reset.sql', '0008_operations.sql', '0009_quality_deliveries.sql'])
+        self.assertEqual(report['pending_migrations'], upgrade.KNOWN_MIGRATIONS[6:])
         self.apply_to_fixture('check')
         self.assertEqual(before, {name: upgrade.digest(self.db, name) for name in before})
         with self.assertRaises(sqlite3.IntegrityError):
@@ -55,15 +56,15 @@ class OperationsUpgradeTests(unittest.TestCase):
         self.assertEqual(again['pending_migrations'], [])
         self.assertEqual((self.root / 'again/migration.sql').read_text(), '')
 
-    def test_stage_seven_applies_eight_and_nine_and_tracks_them_atomically(self):
+    def test_stage_seven_applies_remaining_migrations_and_tracks_them_atomically(self):
         self.db.executescript(upgrade.MIGRATIONS[6].read_text())
         self.db.executescript("CREATE TABLE d1_migrations(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT UNIQUE,applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP); INSERT INTO d1_migrations(name) VALUES('0007_test_data_reset.sql');")
         report = self.run_plan()
-        self.assertEqual(report['pending_migrations'], ['0008_operations.sql', '0009_quality_deliveries.sql'])
+        self.assertEqual(report['pending_migrations'], upgrade.KNOWN_MIGRATIONS[7:])
         self.apply_to_fixture('check')
-        self.assertEqual(self.db.execute('SELECT name FROM d1_migrations ORDER BY id').fetchall(), [('0007_test_data_reset.sql',), ('0008_operations.sql',), ('0009_quality_deliveries.sql',)])
+        self.assertEqual(self.db.execute('SELECT name FROM d1_migrations ORDER BY id').fetchall(), [(name,) for name in upgrade.KNOWN_MIGRATIONS[6:]])
 
-    def test_stage_eight_preserves_populated_inventory_and_history_adding_only_nine(self):
+    def test_stage_eight_preserves_populated_inventory_and_history_with_additive_column(self):
         for file in upgrade.MIGRATIONS[6:8]:
             self.db.executescript(file.read_text())
         self.db.executescript("""
@@ -76,13 +77,81 @@ class OperationsUpgradeTests(unittest.TestCase):
             INSERT INTO ops_requests VALUES('admin','synthetic-operations-request','{}','{}');
         """)
         tables = [r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
-        before = {name: upgrade.digest(self.db, name) for name in tables}
+        original_columns = {name: upgrade.columns(self.db, name) for name in tables}
+        before = {name: upgrade.digest(self.db, name, original_columns[name]) for name in tables}
         report = self.run_plan()
-        self.assertEqual(report['pending_migrations'], ['0009_quality_deliveries.sql'])
+        self.assertEqual(report['pending_migrations'], upgrade.KNOWN_MIGRATIONS[8:])
         self.apply_to_fixture('check')
-        self.assertEqual(before, {name: upgrade.digest(self.db, name) for name in tables})
+        self.assertEqual(before, {name: upgrade.digest(self.db, name, original_columns[name]) for name in tables})
+        self.assertEqual(self.db.execute("SELECT checklist FROM ops_items WHERE id='part'").fetchone()[0], '[]')
+        self.assertNotIn('checklist', report['table_columns']['ops_items'])
         self.assertEqual(self.db.execute('SELECT count(*) FROM ops_deliveries').fetchone()[0], 0)
         self.assertEqual(self.run_plan('again', expect_current=True)['pending_migrations'], [])
+
+    def test_stages_nine_ten_and_eleven_are_detected_individually(self):
+        for file in upgrade.MIGRATIONS[6:9]:
+            self.db.executescript(file.read_text())
+        for stage in (9, 10, 11):
+            report = self.run_plan('stage-' + str(stage))
+            self.assertEqual(report['detected_stage'], stage)
+            self.assertEqual(report['pending_migrations'], upgrade.KNOWN_MIGRATIONS[stage:])
+            if stage < 11:
+                self.db.executescript(upgrade.MIGRATIONS[stage].read_text())
+        self.assertEqual(self.run_plan('complete', expect_current=True)['pending_migrations'], [])
+
+    def test_column_addition_does_not_report_false_live_item_changes(self):
+        for file in upgrade.MIGRATIONS[6:9]:
+            self.db.executescript(file.read_text())
+        self.db.execute("INSERT INTO ops_items(id,drawing,name,model,kind,unit,supplier,source,criteria,warnings) VALUES('part','GC9-PR-9001','합성 부품','TEST','part','EA','','','','')")
+        self.run_plan('before')
+        self.apply_to_fixture('before')
+        after = self.run_plan('after', expect_current=True, before_report=self.root / 'before/report.json')
+        self.assertEqual(after['live_snapshot_changed_tables'], [])
+        self.assertIn('checklist', after['table_columns']['ops_items'])
+        self.db.execute("UPDATE ops_items SET name='변경된 합성 부품' WHERE id='part'")
+        changed = self.run_plan('changed', expect_current=True, before_report=self.root / 'before/report.json')
+        self.assertEqual(changed['live_snapshot_changed_tables'], ['ops_items'])
+
+    def test_old_report_without_column_metadata_remains_comparable(self):
+        for file in upgrade.MIGRATIONS[6:9]:
+            self.db.executescript(file.read_text())
+        self.db.execute("INSERT INTO ops_items(id,drawing,name,model,kind,unit,supplier,source,criteria,warnings) VALUES('part','GC9-PR-9001','합성 부품','TEST','part','EA','','','','')")
+        old = self.run_plan('before')
+        del old['table_columns']
+        old_report = self.root / 'old-report.json'
+        old_report.write_text(json.dumps(old))
+        self.apply_to_fixture('before')
+        after = self.run_plan('after', expect_current=True, before_report=old_report)
+        self.assertEqual(after['live_snapshot_changed_tables'], [])
+
+    def test_partial_drafts_schema_and_wrong_checklist_default_stop(self):
+        for file in upgrade.MIGRATIONS[6:10]:
+            self.db.executescript(file.read_text())
+        # A partly applied next migration must never be treated as stage ten.
+        latest_schema, _, _ = upgrade.reference_schemas()
+        added_tables = [name for name, (kind, _) in latest_schema[11].items()
+                        if kind == 'table' and name not in latest_schema[10]]
+        self.assertTrue(added_tables)
+        self.db.execute('CREATE TABLE ' + upgrade.identifier(added_tables[0]) + '(id TEXT PRIMARY KEY)')
+        with self.assertRaisesRegex(ValueError, 'partially applied'):
+            self.run_plan('partial-drafts')
+        self.db.execute('DROP TABLE ' + upgrade.identifier(added_tables[0]))
+        self.db.execute('ALTER TABLE ops_items DROP COLUMN checklist')
+        self.db.execute("ALTER TABLE ops_items ADD COLUMN checklist TEXT NOT NULL DEFAULT '{}' ")
+        with self.assertRaisesRegex(ValueError, 'partially applied'):
+            self.run_plan('wrong-default')
+
+    def test_migration_that_changes_existing_row_is_rejected(self):
+        for file in upgrade.MIGRATIONS[6:9]:
+            self.db.executescript(file.read_text())
+        modified = self.root / upgrade.KNOWN_MIGRATIONS[9]
+        modified.write_text(upgrade.MIGRATIONS[9].read_text() + "\nUPDATE employees SET name='변경된 이름';\n")
+        migrations = list(upgrade.MIGRATIONS)
+        migrations[9] = modified
+        with patch.object(upgrade, 'MIGRATIONS', migrations):
+            with self.assertRaisesRegex(ValueError, 'Migration changed existing data'):
+                self.run_plan('changed-by-migration')
+        self.assertFalse((self.root / 'changed-by-migration/migration.sql').exists())
 
     def test_partial_schema_and_disagreeing_ledger_stop(self):
         self.db.execute('CREATE TABLE ops_items(id TEXT PRIMARY KEY)')

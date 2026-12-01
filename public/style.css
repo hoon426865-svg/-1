@@ -426,3 +426,28 @@ dialog[data-enrollment-invite] button { margin-top:16px; padding:12px 18px; bord
   body { background:white; }.has-navigation main { margin:0; padding:0; width:100%; }
   .card { box-shadow:none; }.table-wrap { overflow:visible; }
 }
+
+/* Field feedback and full-history filters */
+.field-error { display:block;flex-basis:100%;color:#a12622;font-size:.875rem;font-weight:500;line-height:1.5;margin-top:.35rem; }
+input[aria-invalid="true"],select[aria-invalid="true"],textarea[aria-invalid="true"] { border-color:#b52c28;box-shadow:0 0 0 1px #b52c28; }
+.ops-check:has(.field-error) { flex-wrap:wrap; }
+.ops-filter-bar { grid-template-columns: minmax(180px,2fr) repeat(3,minmax(120px,1fr)); }
+.ops-filter-bar .ops-filter-actions { display:flex;gap:.5rem;grid-column:1/-1;justify-content:flex-end; }
+.ops-filter-bar .task-error:empty { display:none; }
+@media(max-width:700px) { .ops-filter-bar { grid-template-columns:1fr; } .ops-filter-actions button { flex:1; } }
+
+/* Explicit drafts, configurable inspection rows and authorized work queues. */
+.saved-drafts { border-top:1px dashed #b8c9d4;margin-top:.75rem;padding-top:1rem; }
+.saved-draft-actions { display:flex;flex-wrap:wrap;gap:.5rem; }
+.saved-draft-actions button { min-height:44px; }
+.saved-drafts p { margin:.5rem 0 0; }
+[data-template-editor] h4 { margin:0;font-size:1rem; }
+[data-template-rows] { display:grid;gap:1rem; }
+[data-template-row] { border:1px solid #cfdae2;border-radius:8px;padding:1rem; }
+[data-template-row] legend { padding:0 .3rem; }
+[data-inspection-item] { border-left:3px solid #b8cfc7;padding-left:.85rem; }
+.workqueue-grid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem; }
+.workqueue-item { display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1rem;text-align:left;background:#f7fafb;border:1px solid #cedce4;border-radius:8px;color:#183746;min-height:64px; }
+.workqueue-item strong { color:#126558;font-size:1.35rem;white-space:nowrap; }
+.workqueue-item:hover { background:#e9f4ef;border-color:#4d8b77; }
+@media(max-width:700px) { .workqueue-grid { grid-template-columns:1fr; } .saved-draft-actions button { flex:1; } }

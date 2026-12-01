@@ -11,7 +11,15 @@ import re
 import sqlite3
 
 ROOT = Path(__file__).resolve().parent.parent
-MIGRATIONS = sorted((ROOT / 'migrations').glob('000[1-9]_*.sql'))
+KNOWN_MIGRATIONS = [
+    '0001_existing_schema.sql', '0002_workers.sql', '0003_passkeys.sql',
+    '0004_passkey_administration.sql', '0005_attendance_reports.sql',
+    '0006_paid_break_policy.sql', '0007_test_data_reset.sql',
+    '0008_operations.sql', '0009_quality_deliveries.sql',
+    '0010_quality_checklists.sql', '0011_form_drafts.sql',
+]
+MIGRATIONS = sorted((ROOT / 'migrations').glob('[0-9][0-9][0-9][0-9]_*.sql'))
+LATEST_STAGE = len(KNOWN_MIGRATIONS)
 TOKEN = re.compile(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|`(?:``|[^`])*`|\[[^\]]*\]|\w+|[^\s]", re.S)
 
 
@@ -40,8 +48,22 @@ def schema(db):
         "SELECT name,type,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'")}
 
 
-def digest(db, table):
-    rows = db.execute('SELECT * FROM "' + table.replace('"', '""') + '"').fetchall()
+def identifier(value):
+    return '"' + value.replace('"', '""') + '"'
+
+
+def columns(db, table):
+    return [row[1] for row in db.execute('PRAGMA table_info(' + identifier(table) + ')')]
+
+
+def digest(db, table, selected_columns=None):
+    available = columns(db, table)
+    selected = available if selected_columns is None else selected_columns
+    require(isinstance(selected, list) and selected and all(isinstance(name, str) and name in available for name in selected)
+            and len(set(selected)) == len(selected), 'Existing table columns are missing or invalid')
+    # Compare the original columns across additive migrations. A new defaulted
+    # column must not make otherwise untouched existing rows appear modified.
+    rows = db.execute('SELECT ' + ','.join(identifier(name) for name in selected) + ' FROM ' + identifier(table)).fetchall()
     rows = [[{'blob': value.hex()} if isinstance(value, bytes) else value for value in row] for row in rows]
     encoded = sorted(json.dumps(row, ensure_ascii=False, separators=(',', ':')) for row in rows)
     return hashlib.sha256('\n'.join(encoded).encode()).hexdigest()
@@ -53,16 +75,17 @@ def check_integrity(db):
 
 
 def reference_schemas():
-    require(len(MIGRATIONS) == 9, 'Expected exactly nine known migration files')
+    require([file.name for file in MIGRATIONS] == KNOWN_MIGRATIONS, 'Expected exactly eleven known migration files')
     db = sqlite3.connect(':memory:')
-    snapshots = {}
+    snapshots, column_snapshots = {}, {}
     try:
         for index, migration in enumerate(MIGRATIONS, 1):
             db.executescript(migration.read_text())
             if index >= 6:
                 snapshots[index] = schema(db)
+                column_snapshots[index] = {name: columns(db, name) for name, (kind, _) in snapshots[index].items() if kind == 'table'}
         policy = db.execute("SELECT effective_from,definition_json FROM attendance_policies WHERE id='attendance-2026-11-03-v2'").fetchone()
-        return snapshots, policy
+        return snapshots, policy, column_snapshots
     finally:
         db.close()
 
@@ -77,21 +100,35 @@ def prepare(backup, output, expect_current=False, before_report=None):
         db.executescript(backup.read_text())
         check_integrity(db)
         actual = schema(db)
-        references, policy = reference_schemas()
+        references, policy, reference_columns = reference_schemas()
         # Match the complete schema, not just migration ledger rows/table counts.
         candidates = [stage for stage, expected in references.items()
                       if all(actual.get(name) == definition for name, definition in expected.items())
-                      and not any(name in actual for name in references[9].keys() - expected.keys())]
+                      and not any(name in actual for name in references[LATEST_STAGE].keys() - expected.keys())]
         require(len(candidates) == 1, 'Unknown or partially applied schema; stopped without remote changes')
         stage = candidates[0]
         if expect_current:
-            require(stage == 9, 'Post-upgrade schema is incomplete')
+            require(stage == LATEST_STAGE, 'Post-upgrade schema is incomplete')
         require(db.execute('SELECT version FROM schema_version').fetchall() == [(1,)], 'Unexpected application schema version')
         require(db.execute('SELECT count(*) FROM worker_revision WHERE id=1').fetchone()[0] == 1, 'Missing D1 revision guard')
         existing_policy = db.execute("SELECT effective_from,definition_json FROM attendance_policies WHERE id='attendance-2026-11-03-v2'").fetchone()
         require(existing_policy and existing_policy[0] == policy[0] and json.loads(existing_policy[1]) == json.loads(policy[1]), 'Paid-break policy is missing or different; review required')
         tables = sorted(name for name, (kind, _) in actual.items() if kind == 'table')
-        before = {table: digest(db, table) for table in tables}
+        table_columns = {table: columns(db, table) for table in tables}
+        before = {table: digest(db, table, table_columns[table]) for table in tables}
+        changed_tables = None
+        if before_report:
+            previous_report = json.loads(Path(before_report).read_text())
+            previous = previous_report['table_hashes']
+            require(isinstance(previous, dict) and all(name in before for name in previous), 'An existing table disappeared')
+            # Earlier planner reports did not record columns. Recover those
+            # from their known schema stage, including the pre-checklist shape.
+            previous_columns = previous_report.get('table_columns')
+            if previous_columns is None:
+                previous_columns = reference_columns.get(previous_report.get('detected_stage'), {})
+            require(isinstance(previous_columns, dict), 'Previous table columns are invalid')
+            changed_tables = [name for name in previous if name not in ('worker_revision', 'd1_migrations')
+                              and digest(db, name, previous_columns.get(name, table_columns[name])) != previous[name]]
         pending = MIGRATIONS[stage:]
         sql_parts = []
         ledger = 'd1_migrations' in tables
@@ -107,21 +144,20 @@ def prepare(backup, output, expect_current=False, before_report=None):
         if planned_sql:
             db.executescript('BEGIN;\n' + planned_sql + '\nCOMMIT;')
         check_integrity(db)
-        require(all(schema(db).get(name) == definition for name, definition in references[9].items()), 'Rehearsed schema mismatch')
-        require(all(digest(db, table) == value for table, value in before.items() if table != 'd1_migrations'), 'Migration changed existing data')
+        require(all(schema(db).get(name) == definition for name, definition in references[LATEST_STAGE].items()), 'Rehearsed schema mismatch')
+        require(all(digest(db, table, table_columns[table]) == value for table, value in before.items() if table != 'd1_migrations'), 'Migration changed existing data')
         report = {
             'detected_stage': stage,
             'pending_migrations': [file.name for file in pending],
             'backup_sha256': hashlib.sha256(backup.read_bytes()).hexdigest(),
             'migration_sha256': hashlib.sha256(planned_sql.encode()).hexdigest(),
             'table_hashes': before,
+            'table_columns': table_columns,
             'rehearsal_preserved_tables': len(tables) - int(ledger),
             'integrity': 'ok', 'foreign_keys': 'ok',
         }
         if before_report:
-            previous = json.loads(Path(before_report).read_text())['table_hashes']
-            require(all(name in before for name in previous), 'An existing table disappeared')
-            report['live_snapshot_changed_tables'] = [name for name in previous if name not in ('worker_revision', 'd1_migrations') and before[name] != previous[name]]
+            report['live_snapshot_changed_tables'] = changed_tables
             # Live users can write between exports. Do not overwrite their work.
             # This field distinguishes exact snapshot equality from rehearsal.
         (output / 'migration.sql').write_text(planned_sql)

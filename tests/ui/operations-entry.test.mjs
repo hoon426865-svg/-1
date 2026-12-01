@@ -7,7 +7,7 @@ import {fixture} from '../helpers.mjs';
 import {createApplication} from '../../lib/application.mjs';
 import {createHttpServer} from '../../lib/http.mjs';
 
-test('도번 생산·중복 제출 방지·연속 입고와 납품 입력·현재 페이지 검색',{timeout:120000},async()=>{
+test('도번 생산·중복 제출 방지·연속 입고와 납품 입력·전체 기록 검색',{timeout:120000},async()=>{
   const f=fixture(),errors=[],directory=resolve('private/entry-ui');await mkdir(directory,{recursive:true});
   const server=createHttpServer(createApplication(f.db,f.config),'http://127.0.0.1');let browser,releasePost;
   try{
@@ -97,11 +97,12 @@ test('도번 생산·중복 제출 방지·연속 입고와 납품 입력·현�
     await form.locator('[name=drawing]').fill('gc9as91001');await form.locator('[name=lotCode]').fill('ENTRY-AS-02');await form.locator('[name=quantity]').fill('4');await form.locator('[name=reason]').fill('다른 도번 추가');await form.locator('[name=keepContext]').uncheck();await submit(form,'quality/deliveries');
     await page.waitForFunction(()=>document.querySelectorAll('[data-page="quality"] [data-ops-list] [data-action="inspect"]').length===2);
     await form.locator('[name=customer]').fill('검색 중 보존할 초안');
-    await quality.locator('[data-list-search]').fill('gc9as9100');
+    const search=async()=>{const previous=await quality.locator('#ops-list-filter').elementHandle();await quality.locator('#ops-list-filter button[type=submit]').click();await page.waitForFunction(el=>!el.isConnected,previous);await previous.dispose();};
+    await quality.locator('[data-list-search]').fill('gc9as9100');await search();
     assert.equal(await quality.locator('[data-ops-list] .ops-row').count(),1);assert.match(await quality.locator('[data-ops-list]').innerText(),/ENTRY-AS-01/);assert.doesNotMatch(await quality.locator('[data-ops-list]').innerText(),/ENTRY-AS-02/);
-    assert.equal(await form.locator('[name=customer]').inputValue(),'검색 중 보존할 초안');assert.match(await quality.locator('[data-list-summary]').innerText(),/현재 페이지에만/);
-    await quality.locator('[data-list-status]').selectOption('held');assert.equal(await quality.locator('[data-ops-list] .ops-row').count(),0);
-    await quality.locator('[data-clear-filters]').click();assert.equal(await quality.locator('[data-ops-list] .ops-row').count(),2);
+    assert.equal(await form.locator('[name=customer]').inputValue(),'검색 중 보존할 초안');assert.match(await quality.locator('[data-list-summary]').innerText(),/검색 결과 전체 1건/);
+    await quality.locator('[data-list-status]').selectOption('held');await search();assert.equal(await quality.locator('[data-ops-list] .ops-row').count(),0);
+    await quality.locator('[data-clear-filters]').click();await page.waitForFunction(()=>document.querySelectorAll('[data-page=quality] [data-ops-list] .ops-row').length===2);assert.equal(await quality.locator('[data-ops-list] .ops-row').count(),2);
     assert.equal(f.db.prepare('SELECT count(*) n FROM ops_deliveries').get().n,2);
 
     // Review opens one focused form and requires an explicit approve/reject choice.

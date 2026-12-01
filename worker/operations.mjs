@@ -1,3 +1,5 @@
+import {formDrafts} from './form-drafts.mjs';
+import {normalizeTemplate,validateChecklist} from '../public/quality-checklist-domain.js';
 import {all,one,check,audit} from './d1.mjs';
 import {koreaNow} from '../public/domain.js';
 import {isDeliveryItem,normalizeDrawing} from '../public/operations-domain.js';
@@ -19,12 +21,86 @@ async function rights(db,user){
   const row=await one(db,'SELECT * FROM ops_permissions WHERE user_id=?',user.id);
   return Object.fromEntries(['production_review','materials','quality'].map(k=>[k,Boolean(row?.[k])]));
 }
+// Filter the full authorized dataset before pagination. User text is always bound.
+const escapeLike=value=>value.replace(/[\\%_]/g,ch=>'\\'+ch);
+const normalizedDrawingSql=column=>`UPPER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(${column},'-',''),'_',''),' ',''),char(9),''),char(10),''),char(13),''))`;
+async function exactSearchItem(db,query){
+  const normalized=normalizeDrawing(query);
+  const candidates=await all(db,`SELECT id,CASE WHEN TRIM(drawing)=? COLLATE NOCASE THEN 1 ELSE 0 END is_exact FROM ops_items WHERE active=1 AND (TRIM(drawing)=? COLLATE NOCASE${normalized?' OR '+normalizedDrawingSql('drawing')+'=?':''}) ORDER BY is_exact DESC LIMIT 2`,query,query,...(normalized?[normalized]:[]));
+  // Match the drawing lookup: an exact spelling takes precedence; otherwise a
+  // normalized match must identify one active catalog item unambiguously.
+  return candidates[0]?.is_exact||candidates.length===1?candidates[0]?.id:null;
+}
+function filterDate(value){
+  check(/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number(value.slice(0,4))>=1900&&Number(value.slice(0,4))<=9998&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value,400,'조회 날짜를 확인하세요.');
+  return value;
+}
+function listFilter(params,{status,date,search,drawing='i.drawing',conditions=[],args=[]},exactItem=null){
+  conditions=[...conditions];args=[...args];
+  const query=params.get('q')?.trim()||'',selected=params.get('status')||'',from=params.get('from')||'',to=params.get('to')||'';
+  check(query.length<=80,400,'검색어는 80자 이하로 입력하세요.');
+  if(selected){check(status.values.includes(selected),400,'조회 상태를 확인하세요.');conditions.push(`${status.column}=?`);args.push(selected);}
+  if(from)filterDate(from);if(to)filterDate(to);
+  check(!from||!to||from<=to,400,'조회 시작일은 종료일보다 늦을 수 없습니다.');
+  if(from){conditions.push(`${date.column}>=?`);args.push(date.calendar?from:new Date(Date.parse(from+'T00:00:00+09:00')).toISOString());}
+  if(to){conditions.push(`${date.column}${date.calendar?'<=?':'<?'}`);args.push(date.calendar?to:new Date(Date.parse(to+'T00:00:00+09:00')+86400000).toISOString());}
+  if(query&&exactItem){conditions.push('i.id=?');args.push(exactItem);}
+  else if(query){
+    const parts=search.map(column=>`${column} LIKE ? ESCAPE '\\'`),needle='%'+escapeLike(query)+'%';
+    args.push(...search.map(()=>needle));
+    const normalized=normalizeDrawing(query);
+    if(/^[A-Z0-9]+$/.test(normalized)){
+      const normalizedColumn=normalizedDrawingSql(drawing);
+      parts.push(`${normalizedColumn} LIKE ? ESCAPE '\\'`);args.push('%'+escapeLike(normalized)+'%');
+    }
+    conditions.push('('+parts.join(' OR ')+')');
+  }
+  return {where:conditions.length?' WHERE '+conditions.join(' AND '):'',args};
+}
+async function listed(db,params,definition,offset){
+  const initialFilter=listFilter(params,definition),query=params.get('q')?.trim()||'';
+  const exactItem=query?await exactSearchItem(db,query):null;
+  const {where,args}=exactItem?listFilter(params,definition,exactItem):initialFilter;
+  const [rows,count]=await Promise.all([
+    all(db,`SELECT ${definition.columns} FROM ${definition.from}${where} ORDER BY ${definition.order} LIMIT 51 OFFSET ?`,...args,offset),
+    one(db,`SELECT count(*) total FROM ${definition.from}${where}`,...args),
+  ]);
+  return {rows:rows.slice(0,50),hasMore:rows.length>50,page:offset/50,total:count.total};
+}
+async function workqueue(db,user,permissions,stamp){
+  const counts={};
+  if(permissions.production_review){
+    const row=await one(db,`SELECT count(*) total FROM ops_runs r JOIN production p ON p.id=r.production_id WHERE r.status='pending'${user.employee_id?' AND p.employee_id!=?':''}`,...(user.employee_id?[user.employee_id]:[]));
+    counts.productionReviewPending=row.total;
+  }
+  if(permissions.quality){
+    const lots=await one(db,"SELECT COALESCE(SUM(status='pending'),0) pending,COALESCE(SUM(status='held'),0) held FROM ops_lots WHERE balance>0 AND status IN('pending','held')");
+    const deliveries=await one(db,"SELECT COALESCE(SUM(status='pending'),0) pending,COALESCE(SUM(status='held'),0) held,COALESCE(SUM(status='released'),0) ready FROM ops_deliveries WHERE status IN('pending','held','released')");
+    Object.assign(counts,{qualityLotsPending:lots.pending,qualityLotsHeld:lots.held,asPending:deliveries.pending,asHeld:deliveries.held,asReady:deliveries.ready});
+  }
+  if(permissions.materials)counts.materialsAvailableLots=(await one(db,"SELECT count(*) total FROM ops_lots WHERE status='released' AND balance>0")).total;
+  if(user.role==='admin')counts.workRequestsPending=(await one(db,"SELECT count(*) total FROM work_requests WHERE status='pending'")).total;
+  return {counts,asOf:stamp,ownerId:user.id};
+}
 function movement(tx,user,lotId,kind,quantity,reason,stamp){tx.add('INSERT INTO ops_movements VALUES(?,?,?,?,?,?,?)',crypto.randomUUID(),lotId,kind,quantity,reason,user.id,stamp);}
 async function createLot(db,tx,user,entry,stamp){
   check(!await one(db,'SELECT id FROM ops_lots WHERE item_id=? AND code=?',entry.item_id,entry.code),409,'이미 등록된 품목·LOT입니다. 다른 LOT 번호를 입력하세요.');
   const id=crypto.randomUUID();
   tx.add("INSERT INTO ops_lots(id,item_id,code,supplier,origin,production_id,received,balance,status,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,'pending',?,?)",id,entry.item_id,entry.code,entry.supplier,entry.origin,entry.production_id||null,entry.quantity,entry.quantity,user.id,stamp);
   movement(tx,user,id,entry.origin,entry.quantity,entry.reason,stamp);return id;
+}
+
+function checkedTemplate(value){try{return normalizeTemplate(value);}catch(error){throw Object.assign(error,{status:400});}}
+function inspectionValues(product,body){
+  const template=checkedTemplate(JSON.parse(product.checklist||'[]'));
+  if(template.length||body.checklistResults!==undefined){
+    check(Number.isSafeInteger(body.itemVersion)&&body.itemVersion===product.version,409,'품목 검사 기준이 변경되었습니다. 작성 내용을 보관한 뒤 최신 기준으로 다시 검사하세요.');
+    check(template.length>0,409,'검사 양식이 변경되었습니다. 최신 기준을 다시 확인하세요.');
+    let checked;try{checked=validateChecklist(template,body.checklistResults,body.decision);}catch(error){throw Object.assign(error,{status:400});}
+    check(!checked.hasFailures||Number(body.failed)>0,400,'불합격 검사 항목이 있습니다. 불합격 수량을 입력하세요.');
+    return {measurements:text(checked.summary,3000),snapshot:{...product,checklistResults:checked.validResults}};
+  }
+  return {measurements:text(body.measurements,3000),snapshot:product};
 }
 
 export async function operations(db,tx,user,url,method,body,stamp){
@@ -34,15 +110,28 @@ export async function operations(db,tx,user,url,method,body,stamp){
   if(path==='production/review')check(permissions.production_review,403,'생산 검토 담당자 권한이 필요합니다.');
   if(path==='materials'||path.startsWith('materials/'))check(permissions.materials,403,'자재 담당자 권한이 필요합니다.');
   if(path==='quality'||path.startsWith('quality/'))check(permissions.quality,403,'품질 담당자 권한이 필요합니다.');
+  if(path==='drafts')return formDrafts(db,tx,user,url,method,body,stamp,permissions);
   if(method==='GET'){
+    if(path==='workqueue')return workqueue(db,user,permissions,stamp);
     if(path==='context')return {permissions,items:await all(db,'SELECT * FROM ops_items ORDER BY model,drawing LIMIT 1001')};
     if(path==='access')return {users:await all(db,"SELECT u.id,u.login,e.name,COALESCE(p.production_review,0) production_review,COALESCE(p.materials,0) materials,COALESCE(p.quality,0) quality,COALESCE(p.version,0) version FROM users u JOIN employees e ON e.id=u.employee_id LEFT JOIN ops_permissions p ON p.user_id=u.id WHERE e.active=1 ORDER BY u.login")};
     const offset=page(url.searchParams);let rows;
-    if(path==='production')rows=await all(db,`SELECT r.*,p.employee_id,p.good,p.bad,p.task_id,p.task_name,p.date,p.recorded_at,e.name employee_name,i.drawing,i.name item_name,i.model FROM ops_runs r JOIN production p ON p.id=r.production_id JOIN employees e ON e.id=p.employee_id JOIN ops_items i ON i.id=r.item_id ${permissions.production_review?'':'WHERE p.employee_id=?'} ORDER BY p.recorded_at DESC,p.id DESC LIMIT 51 OFFSET ?`,...(permissions.production_review?[]:[user.employee_id]),offset);
-    else if(path==='materials'||path==='quality')rows=await all(db,'SELECT l.*,i.drawing,i.name item_name,i.model,i.criteria,i.warnings,i.source FROM ops_lots l JOIN ops_items i ON i.id=l.item_id ORDER BY l.created_at DESC,l.id DESC LIMIT 51 OFFSET ?',offset);
-    else if(path==='materials/history')rows=await all(db,'SELECT m.*,l.code,i.drawing,u.login actor FROM ops_movements m JOIN ops_lots l ON l.id=m.lot_id JOIN ops_items i ON i.id=l.item_id JOIN users u ON u.id=m.actor_id ORDER BY m.created_at DESC,m.id DESC LIMIT 51 OFFSET ?',offset);
+    if(path==='production')return listed(db,url.searchParams,{
+      columns:'r.*,p.employee_id,p.good,p.bad,p.task_id,p.task_name,p.date,p.recorded_at,e.name employee_name,i.drawing,i.name item_name,i.model',
+      from:'ops_runs r JOIN production p ON p.id=r.production_id JOIN employees e ON e.id=p.employee_id JOIN ops_items i ON i.id=r.item_id',
+      order:'p.recorded_at DESC,p.id DESC',status:{column:'r.status',values:['pending','approved','rejected']},date:{column:'p.date',calendar:true},
+      search:['i.drawing','i.name','i.model','r.lot_code','e.name','p.task_name','r.process'],conditions:permissions.production_review?[]:['p.employee_id=?'],args:permissions.production_review?[]:[user.employee_id],
+    },offset);
+    if(path==='materials'||path==='quality')return listed(db,url.searchParams,{
+      columns:'l.*,i.drawing,i.name item_name,i.model,i.criteria,i.warnings,i.source,i.checklist,i.version item_version',from:'ops_lots l JOIN ops_items i ON i.id=l.item_id',order:'l.created_at DESC,l.id DESC',
+      status:{column:'l.status',values:['pending','released','held']},date:{column:'l.created_at'},search:['i.drawing','i.name','i.model','l.code','l.supplier'],
+    },offset);
+    if(path==='quality/deliveries')return listed(db,url.searchParams,{
+      columns:'d.*,i.drawing,i.name item_name,i.model,i.criteria,i.warnings,i.source,i.checklist,i.version item_version',from:'ops_deliveries d JOIN ops_items i ON i.id=d.item_id',order:"CASE WHEN d.status IN('delivered','cancelled') THEN 1 ELSE 0 END,d.created_at DESC,d.id DESC",
+      status:{column:'d.status',values:['pending','released','held','delivered','cancelled']},date:{column:'d.created_at'},search:['i.drawing','i.name','i.model','d.code','d.customer'],
+    },offset);
+    if(path==='materials/history')rows=await all(db,'SELECT m.*,l.code,i.drawing,u.login actor FROM ops_movements m JOIN ops_lots l ON l.id=m.lot_id JOIN ops_items i ON i.id=l.item_id JOIN users u ON u.id=m.actor_id ORDER BY m.created_at DESC,m.id DESC LIMIT 51 OFFSET ?',offset);
     else if(path==='quality/history')rows=await all(db,'SELECT q.*,l.code,i.drawing,u.login actor FROM ops_inspections q JOIN ops_lots l ON l.id=q.lot_id JOIN ops_items i ON i.id=l.item_id JOIN users u ON u.id=q.actor_id ORDER BY q.created_at DESC,q.id DESC LIMIT 51 OFFSET ?',offset);
-    else if(path==='quality/deliveries')rows=await all(db,'SELECT d.*,i.drawing,i.name item_name,i.model,i.criteria,i.warnings,i.source FROM ops_deliveries d JOIN ops_items i ON i.id=d.item_id ORDER BY CASE WHEN d.status IN(\'delivered\',\'cancelled\') THEN 1 ELSE 0 END,d.created_at DESC,d.id DESC LIMIT 51 OFFSET ?',offset);
     else if(path==='quality/deliveries/history')rows=await all(db,"SELECT q.*,d.code,d.customer,i.drawing,u.login actor,'shipping' stage FROM ops_delivery_inspections q JOIN ops_deliveries d ON d.id=q.delivery_id JOIN ops_items i ON i.id=d.item_id JOIN users u ON u.id=q.actor_id ORDER BY q.created_at DESC,q.id DESC LIMIT 51 OFFSET ?",offset);
     else check(false,404,'업무 API를 찾을 수 없습니다.');
     return {rows:rows.slice(0,50),hasMore:rows.length>50,page:offset/50};
@@ -59,10 +148,10 @@ export async function operations(db,tx,user,url,method,body,stamp){
       check(integer(body.version,0)===0,409,'도면번호 변경은 신규 품목으로 등록하세요.');
       check((await one(db,'SELECT count(*) n FROM ops_items')).n<1000,409,'품목 1,000개 한도입니다. 관리자에게 문의하세요.');
     }
-    const fields={drawing,name:text(body.name,120),model:text(body.model,40),kind:choice(body.kind,['part','assembly']),unit:text(body.unit,20),supplier:text(body.supplier||'',100,true),source:text(body.source||'',1000,true),criteria:text(body.criteria||'',5000,true),warnings:text(body.warnings||'',2000,true),active:bool(body.active)};
+    const fields={drawing,name:text(body.name,120),model:text(body.model,40),kind:choice(body.kind,['part','assembly']),unit:text(body.unit,20),supplier:text(body.supplier||'',100,true),source:text(body.source||'',1000,true),criteria:text(body.criteria||'',5000,true),warnings:text(body.warnings||'',2000,true),active:bool(body.active),checklist:JSON.stringify(checkedTemplate(body.checklist===undefined?JSON.parse(before?.checklist||'[]'):body.checklist))};
     target=before?.id||crypto.randomUUID();reason=text(body.reason,500);after={...fields,id:target,version:(before?.version||0)+1};
-    if(before)tx.add('UPDATE ops_items SET drawing=?,name=?,model=?,kind=?,unit=?,supplier=?,source=?,criteria=?,warnings=?,active=?,version=version+1 WHERE id=?',...Object.values(fields),target);
-    else tx.add('INSERT INTO ops_items(drawing,name,model,kind,unit,supplier,source,criteria,warnings,active,id) VALUES(?,?,?,?,?,?,?,?,?,?,?)',...Object.values(fields),target);
+    if(before)tx.add('UPDATE ops_items SET drawing=?,name=?,model=?,kind=?,unit=?,supplier=?,source=?,criteria=?,warnings=?,active=?,checklist=?,version=version+1 WHERE id=?',...Object.values(fields),target);
+    else tx.add('INSERT INTO ops_items(drawing,name,model,kind,unit,supplier,source,criteria,warnings,active,checklist,id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',...Object.values(fields),target);
     result={id:target,version:after.version};
   }else if(path==='access'){
     target=text(body.userId);check(await one(db,"SELECT u.id FROM users u JOIN employees e ON e.id=u.employee_id WHERE u.id=? AND e.active=1",target),404,'재직 직원 계정을 찾을 수 없습니다.');
@@ -116,8 +205,8 @@ export async function operations(db,tx,user,url,method,body,stamp){
     before=await delivery(db,body);const product=await item(db,before.item_id);check(isDeliveryItem(product),409,'AS 품목 분류를 확인하세요.');choice(body.stage,['shipping']);
     const sample=integer(body.sample,1,before.quantity),failed=integer(body.failed,0,sample),decision=choice(body.decision,['pass','fail']);
     check(body.criteriaConfirmed===true,400,'도면·검사기준의 적용 여부를 확인하세요.');check(decision!=='pass'||failed===0,400,'불합격 시료가 있는 LOT를 합격 처리할 수 없습니다.');
-    const criteria=text(body.criteria,5000),measurements=text(body.measurements,3000);reason=text(body.reason,500);target=crypto.randomUUID();
-    after={delivery_id:before.id,sample,failed,decision,criteria,measurements,reason,item_snapshot:canonical(product)};
+    const criteria=text(body.criteria,5000),inspection=inspectionValues(product,body),measurements=inspection.measurements;reason=text(body.reason,500);target=crypto.randomUUID();
+    after={delivery_id:before.id,sample,failed,decision,criteria,measurements,reason,item_snapshot:canonical(inspection.snapshot)};
     tx.add('INSERT INTO ops_delivery_inspections VALUES(?,?,?,?,?,?,?,?,?,?,?)',target,...Object.values(after),user.id,stamp);
     tx.add('UPDATE ops_deliveries SET status=?,version=version+1 WHERE id=?',decision==='pass'?'released':'held',before.id);result={id:target};
   }else if(path==='quality/deliveries/complete'||path==='quality/deliveries/cancel'){
@@ -131,8 +220,8 @@ export async function operations(db,tx,user,url,method,body,stamp){
   }else if(path==='quality/inspect'){
     before=await lot(db,body);const product=await item(db,before.item_id),stage=choice(body.stage,['incoming','process','shipping']),sample=integer(body.sample,1,Math.max(before.balance,1)),failed=integer(body.failed,0,sample),decision=choice(body.decision,['pass','fail']);
     check(before.balance>0,409,'재고가 없는 LOT는 검사할 수 없습니다.');check(body.criteriaConfirmed===true,400,'도면·검사기준의 적용 여부를 확인하세요.');check(decision!=='pass'||failed===0,400,'불합격 시료가 있는 LOT를 합격 처리할 수 없습니다.');
-    const criteria=text(body.criteria,5000),measurements=text(body.measurements,3000);reason=text(body.reason,500);target=crypto.randomUUID();
-    after={lot_id:before.id,stage,sample,failed,decision,criteria,measurements,reason,item_snapshot:canonical(product)};
+    const criteria=text(body.criteria,5000),inspection=inspectionValues(product,body),measurements=inspection.measurements;reason=text(body.reason,500);target=crypto.randomUUID();
+    after={lot_id:before.id,stage,sample,failed,decision,criteria,measurements,reason,item_snapshot:canonical(inspection.snapshot)};
     tx.add('INSERT INTO ops_inspections VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',target,...Object.values(after),user.id,stamp);
     tx.add('UPDATE ops_lots SET status=?,version=version+1 WHERE id=?',decision==='pass'?'released':'held',before.id);result={id:target};
   }else check(false,404,'업무 API를 찾을 수 없습니다.');

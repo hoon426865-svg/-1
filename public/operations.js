@@ -1,3 +1,7 @@
+import {templateEditor,bindTemplateEditor,templateFromForm,inspectionChecklist,checklistFromForm} from './quality-checklist.js';
+import {validateChecklist} from './quality-checklist-domain.js';
+import {attachSavedDrafts,clearSavedDraft,savedDraftRequestKey} from './saved-drafts.js';
+import {bindFormFeedback,showFormFailure,clearFormFeedback} from './form-feedback.js';
 import {mountCatalogImport} from './catalog-import.js';
 import {captureDrafts,restoreDrafts,acceptForm,hasDrafts} from './drafts.js';
 import {isDeliveryItem,normalizeDrawing,resolveDrawing} from './operations-domain.js';
@@ -18,11 +22,13 @@ export function mountOperations({root,api,me,tasks=[],mode,onChange=()=>{}}){
   const section=mode.replace('ops-','');
   let context={items:[],permissions:{}},rows=[],history=[],users=[],page=0,more=false,serial=0,editing=null,selectedItem=null,selectedLot=null,message='';
   let qualityMode='deliveries',deliveryAction='inspect',selectedReview=null;
-  let filters={text:'',status:''},catalogRoot=null,catalogImporter=null,pendingRefresh=false;
+  let total=0,displayedPage=0;
+  let filters={text:'',status:'',from:'',to:''},catalogRoot=null,catalogImporter=null,pendingRefresh=false;
   const entryDefaults={materials:{},deliveries:{}},inFlight=new Set();
   const direct=()=>section==='quality'&&qualityMode==='deliveries';
   const keys=new Map(),call=(path,body)=>api('/api/operations/'+path,body);
   const items=()=>context.items.filter(i=>i.active);
+  const template=r=>JSON.parse(r?.checklist||'[]');
   const drawingInput=(kind,value='')=>`<div class="drawing-lookup wide"><label>도면번호 <span class="field-hint">하이픈 없이 입력 가능</span><input name="drawing" data-drawing="${kind}" list="ops-drawings-${kind}" value="${esc(value)}" maxlength="80" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="도번을 입력하세요" required><datalist id="ops-drawings-${kind}"></datalist></label><input type="hidden" name="itemId" value="${esc(resolveDrawing(context.items,value).item?.id||'')}"><div class="ops-item-match" data-item-match role="status">도번을 입력하면 품명과 모델이 표시됩니다.</div></div>`;
   const quantity=(name,label,value='',min=0)=>input(name,label,value,'number',`min="${min}" max="999999" step="1" inputmode="numeric" placeholder="수량 입력"`);
   const reason=(value='',label='처리 사유 또는 참조번호')=>`<label class="wide">${label}<input name="reason" value="${esc(value)}" maxlength="500" placeholder="처리 이유나 관련 문서 번호를 입력하세요" required></label>`;
@@ -69,7 +75,7 @@ export function mountOperations({root,api,me,tasks=[],mode,onChange=()=>{}}){
   function inspectionForm(r,heading,asDelivery){
     return heading+`<p class="small request-text">기준 출처: ${esc(r.source)||'미등록'}</p>${r.warnings?`<p class="ops-warning request-text">확인 필요: ${esc(r.warnings)}</p>`:''}`+form('ops-inspect',r.version)
       +fieldGroup('1. 검사 수량',select('stage','검사 구분',asDelivery?[['shipping','출하검사']]:[['incoming','수입검사'],['process','공정검사'],['shipping','출하검사']],asDelivery?'shipping':r.origin==='receipt'?'incoming':'process',true)+quantity('sample','실제 검사 수량','',1)+quantity('failed','불합격 수량',0),'검사한 수량과 그중 불합격한 수량을 입력하세요.')
-      +fieldGroup('2. 기준과 검사 결과',area('criteria','이번 검사에 적용한 기준',r.criteria,5000,true,false)+area('measurements','실측값·외관 등 검사 결과','',3000,true,false),'기준을 확인하고 실제 측정값 또는 외관 결과를 기록하세요.')
+      +fieldGroup('2. 기준과 검사 결과',area('criteria','이번 검사에 적용한 기준',r.criteria,5000,true,template(r).length>0)+(template(r).length?inspectionChecklist(template(r)):area('measurements','실측값·외관 등 검사 결과','',3000,true,false)),'기준을 확인하고 실제 측정값 또는 외관 결과를 기록하세요.')
       +fieldGroup('3. 판정과 확인',select('decision','LOT 판정',[['','판정을 선택하세요'],['pass',asDelivery?'합격 · 납품 가능':'합격 · 사용 가능'],['fail','불합격 · 보류']],'',true)+reason('','검사 사유 또는 참조번호')+`<label class="wide ops-check"><input type="checkbox" name="criteriaConfirmed" required> 품목·도면·개정·샘플링 기준의 적용 여부를 확인했습니다.</label>`)
       +end('검사 결과 저장')+'<p class="small">불합격은 LOT 전체를 보류합니다. 재검사는 새 기록으로 저장되고 이전 이력은 유지됩니다.</p>';
   }
@@ -78,21 +84,13 @@ export function mountOperations({root,api,me,tasks=[],mode,onChange=()=>{}}){
     return `<h3>${selectedItem?'품목·기준 수정':'품목 추가'}</h3>${form('ops-item',r.version||0)}
       ${fieldGroup('품목 기본 정보',input('drawing','도면번호',r.drawing||'','text','maxlength="80"')+input('name','품명',r.name||'','text','maxlength="120"')+input('model','모델',r.model||'','text','maxlength="40"')+select('kind','구분',[['part','부품'],['assembly','조립품']],r.kind)+input('unit','단위',r.unit||'EA','text','maxlength="20"')+select('active','사용 여부',[['true','사용'],['false','사용 중지']],String(r.active!==0)))}
       ${optionalFields('item-reference','공급업체·검사 기준',area('supplier','기본 공급업체',r.supplier||'',100,false)+area('source','기준 출처·문서번호',r.source||'',1000,false)+area('criteria','검사 기준 원문',r.criteria||'',5000,false)+area('warnings','적용 전 확인 사항',r.warnings||'',2000,false),Boolean(r.supplier||r.source||r.criteria||r.warnings))}
-      ${reason('','등록·수정 사유')}${end('품목 저장')}`;
+      ${templateEditor(template(r))}${reason('','등록·수정 사유')}${end('품목 저장')}`;
   }
   function settings(){return `<h2>품목·검사기준 및 담당자</h2><p>업무별 담당자를 지정하면 해당 메뉴와 서버 권한이 함께 적용됩니다.</p>${users.map(u=>`${form('ops-access-'+u.id,u.version)}<strong class="wide">${esc(u.login)} · ${esc(u.name)}</strong>${['production_review','materials','quality'].map((k,i)=>`<label class="ops-check"><input type="checkbox" name="${k}" ${u[k]?'checked':''}>${['생산 검토','자재 관리','품질 관리'][i]}</label>`).join('')}${reason()}${end('담당 권한 저장')}`).join('')}<h3>품목 찾기</h3>${select('catalogItem','편집할 품목',[['','신규 품목'],...context.items.map(i=>[i.id,`${i.drawing} · ${i.name}`])],selectedItem?.id)}${catalogForm()}<div data-catalog-import-slot></div><p class="small">등록된 품목 ${context.items.length}개. 원본 파일 자체를 게시하지 않으며, 기준과 출처를 관리합니다.</p>`;}
-  function filteredRows(){
-    const query=filters.text.trim().toLocaleLowerCase(),drawing=normalizeDrawing(query),exact=resolveDrawing(context.items,query).item;
-    return rows.filter(r=>{
-      if(filters.status&&r.status!==filters.status)return false;
-      if(!query)return true;
-      if(exact)return normalizeDrawing(r.drawing)===normalizeDrawing(exact.drawing);
-      return normalizeDrawing(r.drawing).includes(drawing)||[r.item_name,r.model,r.code,r.lot_code,r.customer,r.supplier,r.employee_name].some(value=>String(value||'').toLocaleLowerCase().includes(query));
-    });
-  }
+  function filteredRows(){return rows;}
   function filterBar(){
     const states=section==='production'?['pending','approved','rejected']:direct()?['pending','released','held','delivered','cancelled']:['pending','released','held'];
-    return `<div class="ops-filter-bar"><label>현재 페이지에서 찾기<input type="search" data-list-search value="${esc(filters.text)}" placeholder="도번 · 품명 · LOT · 거래처" autocomplete="off"></label><label>상태<select data-list-status><option value="">전체 상태</option>${states.map(status=>`<option value="${status}" ${filters.status===status?'selected':''}>${status==='released'&&direct()?'출하검사 합격':labels[status]}</option>`).join('')}</select></label><button type="button" class="secondary" data-clear-filters>검색 초기화</button></div>`;
+    return `<form id="ops-list-filter" class="ops-filter-bar"><label class="ops-search-text">전체 기록에서 찾기<input name="q" type="search" maxlength="80" data-list-search value="${esc(filters.text)}" placeholder="도번 · 품명 · LOT · 거래처" autocomplete="off"></label><label>상태<select name="status" data-list-status><option value="">전체 상태</option>${states.map(status=>`<option value="${status}" ${filters.status===status?'selected':''}>${status==='released'&&direct()?'출하검사 합격':labels[status]}</option>`).join('')}</select></label><label>등록 시작일<input name="from" type="date" min="1900-01-01" max="9998-12-31" value="${esc(filters.from)}"></label><label>등록 종료일<input name="to" type="date" min="1900-01-01" max="9998-12-31" value="${esc(filters.to)}"></label><div class="ops-filter-actions"><button type="submit" class="secondary">전체 검색</button><button type="button" class="secondary" data-clear-filters>검색 초기화</button></div><p role="alert" class="task-error wide"></p></form>`;
   }
   function flow(){
     if(!['materials','quality'].includes(section))return '';
@@ -100,8 +98,8 @@ export function mountOperations({root,api,me,tasks=[],mode,onChange=()=>{}}){
     const current=direct()?(selectedLot?deliveryAction==='complete'?2:1:0):section==='quality'?1:selectedLot?2:0;
     return `<ol class="ops-flow" aria-label="${direct()?'AS 납품':'부품 처리'} 순서">${steps.map((label,i)=>`<li class="${i===current?'ops-flow-current':''}" ${i===current?'aria-current="step"':''}>${label}</li>`).join('')}</ol>`;
   }
-  function listContent(){const list=filteredRows();return (section==='production'?productionRows(list):direct()?deliveryRows(list):lotRows(list))||`<p class="empty">${rows.length?'현재 페이지에서 검색 조건에 맞는 기록이 없습니다.':direct()?'납품 대상이 없습니다. 위에서 AS 도번으로 등록하세요.':section==='quality'?'검사할 LOT가 없습니다. 자재 입고 또는 부품 생산 승인 후 검사할 수 있습니다.':'등록된 기록이 없습니다.'}</p>`;}
-  const listSummary=()=>`현재 ${page+1}페이지 ${rows.length}건 중 ${filteredRows().length}건 표시 · 검색은 현재 페이지에만 적용됩니다.`;
+  function listContent(){const list=filteredRows();return (section==='production'?productionRows(list):direct()?deliveryRows(list):lotRows(list))||`<p class="empty">${Object.values(filters).some(Boolean)?'검색 조건에 맞는 기록이 없습니다. 기간이나 상태를 바꾸어 보세요.':direct()?'납품 대상이 없습니다. 위에서 AS 도번으로 등록하세요.':section==='quality'?'검사할 LOT가 없습니다. 자재 입고 또는 부품 생산 승인 후 검사할 수 있습니다.':'등록된 기록이 없습니다.'}</p>`;}
+  const listSummary=()=>`검색 결과 전체 ${total.toLocaleString('ko-KR')}건 · ${page+1}페이지 · ${rows.length}건 표시`;
   function draw(){
     if(!root.isConnected)return;const drafts=captureDrafts(root);
     const opened=new Set([...root.querySelectorAll('[data-entry-detail][open]')].map(el=>el.dataset.entryDetail));
@@ -130,21 +128,23 @@ export function mountOperations({root,api,me,tasks=[],mode,onChange=()=>{}}){
   }
   async function submit(f,path,body){
     if(inFlight.size)return;
-    const error=f.querySelector('[role="alert"]');error.textContent='';
+    const error=f.querySelector('[role="alert"]');clearFormFeedback(f);
     const keepContext=Boolean(f.elements.keepContext?.checked),controls=[...f.elements],disabled=controls.map(field=>field.disabled);
     inFlight.add(f.id);root.setAttribute('aria-busy','true');f.setAttribute('aria-busy','true');controls.forEach(field=>field.disabled=true);
-    const signature=JSON.stringify(body);let entry=keys.get(f.id);if(!entry||entry.signature!==signature){entry={signature,key:crypto.randomUUID()};keys.set(f.id,entry);}
+    const signature=JSON.stringify(body);let entry=keys.get(f.id);
     let saved=false,failure='';
     try{
+      if(!entry||entry.signature!==signature){entry={signature,key:await savedDraftRequestKey(f,body)||crypto.randomUUID()};keys.set(f.id,entry);}
       await call(path,{...body,requestKey:entry.key});saved=true;keys.delete(f.id);
       if(path==='materials/receive'||path==='quality/deliveries'){
         const kind=path==='materials/receive'?'materials':'deliveries';
         entryDefaults[kind]=keepContext?{drawing:body.drawing,supplier:body.supplier,customer:body.customer,dueDate:body.dueDate,keepContext:true}:{};
         message=`${body.drawing} · LOT ${body.lotCode} · ${Number(body.quantity).toLocaleString('ko-KR')}개 ${kind==='materials'?'입고':'납품 대상'}를 저장했습니다.${keepContext?' 다음 LOT와 수량을 입력하세요.':''}`;
-        page=0;filters={text:'',status:''};
+        page=0;filters={text:'',status:'',from:'',to:''};
       }else if(path==='quality/inspect'||path==='quality/deliveries/inspect')message=`LOT ${selectedLot.code} · ${labels[body.decision]} 검사 결과를 저장했습니다.`;
       else if(path==='quality/deliveries/complete')message=`LOT ${selectedLot.code} · ${selectedLot.quantity}개 납품 완료를 저장했습니다.`;
       else message='저장했습니다.';
+      const cleanup=f.isConnected?await clearSavedDraft(f):{};if(cleanup.reason)message+=' '+cleanup.reason;
       f.reset();acceptForm(f);editing=null;selectedLot=null;selectedItem=null;selectedReview=null;
       const updated=await reload({afterMutation:true});
       if(!updated&&root.isConnected){draw();const status=root.querySelector('[data-ops-message]');if(status){status.textContent=message;status.hidden=false;}const target=root.querySelector('[data-ops-error]');if(target)target.textContent='저장은 완료됐지만 목록을 새로 불러오지 못했습니다. 최신 내역을 눌러 확인하세요.';}
@@ -153,14 +153,44 @@ export function mountOperations({root,api,me,tasks=[],mode,onChange=()=>{}}){
     finally{
       inFlight.delete(f.id);f.removeAttribute('aria-busy');controls.forEach((field,i)=>field.disabled=disabled[i]);
       if(pendingRefresh&&root.isConnected){pendingRefresh=false;await reload();}
-      if(failure&&root.isConnected){const target=(!saved&&root.querySelector(`#${CSS.escape(f.id)} [role="alert"]`))||root.querySelector('[data-ops-error]');if(target)target.textContent=failure;}
+      if(failure&&root.isConnected){const target=(!saved&&root.querySelector(`#${CSS.escape(f.id)} [role="alert"]`))||root.querySelector('[data-ops-error]');if(target)target.textContent=failure;if(!saved){const current=root.querySelector(`#${CSS.escape(f.id)}`);if(current)showFormFailure(current,failure,rejectedField(current,failure));}}
       root.removeAttribute('aria-busy');
       if(saved&&keepContext&&root.isConnected)root.querySelector(`#${f.id} [name="lotCode"]`)?.focus();
     }
   }
+  function fieldErrors(f){
+    const v=name=>f.elements.namedItem(name)?.value,errors={};
+    if(f.id==='ops-production'&&v('good')!==''&&v('bad')!==''&&Number(v('good'))+Number(v('bad'))===0)errors.good='양품 또는 불량 수량을 1개 이상 입력하세요.';
+    if(f.id==='ops-inspect'){
+      const limit=direct()?selectedLot.quantity:selectedLot.balance;
+      if(Number(v('sample'))>limit)errors.sample=`검사 수량은 이 LOT의 ${limit}개 이하여야 합니다.`;
+      if(v('failed')!==''&&v('sample')!==''&&Number(v('failed'))>Number(v('sample')))errors.failed='불합격 수량은 실제 검사 수량보다 클 수 없습니다.';
+      if(v('decision')==='pass'&&Number(v('failed'))>0)errors.decision='불합격 수량이 있습니다. LOT 판정을 확인하세요.';
+      if(template(selectedLot).length){try{const checked=validateChecklist(template(selectedLot),checklistFromForm(f),v('decision'));if(checked.hasFailures&&Number(v('failed'))===0)errors.failed='불합격 검사 항목이 있습니다. 실제 불합격 수량을 입력하세요.';}catch(error){errors[error.field||'decision']=error.message;}}
+    }
+    if(f.id==='ops-move'&&v('quantity')!==''){
+      const quantity=Number(v('quantity')),delta=v('kind')==='adjust'?quantity:-quantity;
+      if(quantity===0)errors.quantity='변경 수량은 0이 될 수 없습니다.';
+      else if(selectedLot.balance+delta<0||selectedLot.balance+delta>999999)errors.quantity=`현재 재고 ${selectedLot.balance}개를 확인하고 수량을 입력하세요.`;
+    }
+    if(f.id==='ops-item'){try{templateFromForm(f);}catch(error){errors[error.field||'reason']=error.message;}}
+    if(f.id==='ops-list-filter'&&v('from')&&v('to')&&v('from')>v('to'))errors.to='종료일은 시작일과 같거나 이후여야 합니다.';
+    return errors;
+  }
+  function rejectedField(f,message){
+    if(message.includes('이미 등록된')&&message.includes('LOT'))return 'lotCode';
+    if(message.includes('입력한 도면번호')||message.includes('활성 품목')||message.includes('AS 계열')||message.includes('품질 직접 등록'))return 'drawing';
+    if(message.includes('재고 수량')||message==='변경 수량을 입력하세요.')return 'quantity';
+    if(message.includes('불합격 시료'))return 'decision';
+    if(message.includes('검사기준의 적용'))return 'criteriaConfirmed';
+    if(message.includes('납품 예정일'))return 'dueDate';
+  }
   function bind(){
+    const itemForm=root.querySelector('#ops-item');if(itemForm)bindTemplateEditor(itemForm);
+    root.querySelectorAll('form').forEach(f=>bindFormFeedback(f,{validate:fieldErrors}));
     root.querySelectorAll('form').forEach(f=>f.onsubmit=e=>{
-      e.preventDefault();if(inFlight.size)return;const body=Object.fromEntries(new FormData(f));delete body.keepContext;
+      e.preventDefault();if(inFlight.size)return;const body=Object.fromEntries(new FormData(f));delete body.keepContext;for(const name of Object.keys(body))if(name.startsWith('check_')||name==='checklistTemplateState')delete body[name];
+      if(f.id==='ops-list-filter'){filters={text:body.q.trim(),status:body.status,from:body.from,to:body.to};page=0;acceptForm(f);return reload();}
       if(f.id==='ops-production')return submit(f,editing?'production/correct':'production',{...body,...(editing?{id:editing.production_id,version:Number(f.dataset.version)}:{})});
       if(f.id.startsWith('ops-review-'))return submit(f,'production/review',{...body,id:f.id.slice(11),version:Number(f.dataset.version)});
       if(f.id==='ops-delivery')return submit(f,'quality/deliveries',body);
@@ -168,18 +198,16 @@ export function mountOperations({root,api,me,tasks=[],mode,onChange=()=>{}}){
       if(f.id==='ops-delivery-cancel')return submit(f,'quality/deliveries/cancel',{...body,id:selectedLot.id,version:Number(f.dataset.version)});
       if(f.id==='ops-receive')return submit(f,'materials/receive',body);
       if(f.id==='ops-move')return submit(f,'materials/move',{...body,id:selectedLot.id,version:Number(f.dataset.version)});
-      if(f.id==='ops-inspect')return submit(f,direct()?'quality/deliveries/inspect':'quality/inspect',{...body,id:selectedLot.id,version:Number(f.dataset.version),criteriaConfirmed:body.criteriaConfirmed==='on'});
-      if(f.id==='ops-item')return submit(f,'items',{...body,active:body.active==='true',version:Number(f.dataset.version)});
+      if(f.id==='ops-inspect')return submit(f,direct()?'quality/deliveries/inspect':'quality/inspect',{...body,id:selectedLot.id,version:Number(f.dataset.version),criteriaConfirmed:body.criteriaConfirmed==='on',...(template(selectedLot).length?{checklistResults:checklistFromForm(f),itemVersion:selectedLot.item_version}:{})});
+      if(f.id==='ops-item')return submit(f,'items',{...body,checklist:templateFromForm(f),active:body.active==='true',version:Number(f.dataset.version)});
       if(f.id.startsWith('ops-access-'))return submit(f,'access',{...body,userId:f.id.slice(11),version:Number(f.dataset.version),production_review:body.production_review==='on',materials:body.materials==='on',quality:body.quality==='on'});
     });
     bindRows();
-    root.querySelectorAll('[data-quality-mode]').forEach(b=>b.onclick=()=>{if(b.dataset.qualityMode===qualityMode||!discard())return;forget();qualityMode=b.dataset.qualityMode;page=0;more=false;rows=[];history=[];selectedLot=null;message='';filters={text:'',status:''};draw();reload();});
+    root.querySelectorAll('[data-quality-mode]').forEach(b=>b.onclick=()=>{if(b.dataset.qualityMode===qualityMode||!discard())return;forget();qualityMode=b.dataset.qualityMode;page=0;more=false;rows=[];history=[];selectedLot=null;message='';filters={text:'',status:'',from:'',to:''};draw();reload();});
     root.querySelector('[data-cancel]')?.addEventListener('click',()=>{if(!discard())return;forget();editing=null;selectedLot=null;selectedReview=null;draw();});
     root.querySelector('[data-reload]')?.addEventListener('click',()=>{if(!inFlight.size)reload();});
     for(const [selector,delta] of [['[data-prev]',-1],['[data-next]',1]])root.querySelector(selector)?.addEventListener('click',()=>{if(!discard())return;forget();editing=null;selectedLot=null;selectedReview=null;page+=delta;reload();});
-    root.querySelector('[data-list-search]')?.addEventListener('input',event=>{filters.text=event.target.value;updateList();});
-    root.querySelector('[data-list-status]')?.addEventListener('change',event=>{filters.status=event.target.value;updateList();});
-    root.querySelector('[data-clear-filters]')?.addEventListener('click',()=>{filters={text:'',status:''};root.querySelector('[data-list-search]').value='';root.querySelector('[data-list-status]').value='';updateList();});
+    root.querySelector('[data-clear-filters]')?.addEventListener('click',()=>{if(inFlight.size)return;filters={text:'',status:'',from:'',to:''};page=0;const f=root.querySelector('#ops-list-filter');f.reset();for(const field of f.elements)if(field.name)field.value='';acceptForm(f);reload();});
     const movement=root.querySelector('#ops-move');
     if(movement){const update=()=>{const adjustment=movement.elements.kind.value==='adjust',field=movement.elements.quantity;field.min=adjustment?'-999999':'1';field.inputMode=adjustment?'text':'numeric';field.placeholder=adjustment?'증가 5 / 감소 -5':'수량 입력';};movement.elements.kind.addEventListener('change',update);update();}
     root.querySelectorAll('[data-reason-preset]').forEach(button=>button.addEventListener('click',()=>{const field=button.form.elements.reason;field.value=button.dataset.reasonPreset;field.dispatchEvent(new Event('input',{bubbles:true}));field.focus();}));
@@ -202,23 +230,25 @@ export function mountOperations({root,api,me,tasks=[],mode,onChange=()=>{}}){
       };
       field.addEventListener('input',()=>sync(true));sync(false);
     });
-
+    for(const [id,kind] of [['ops-production','new-production'],['ops-receive','material-receipt'],['ops-delivery','as-delivery']]){const f=root.querySelector('#'+id);if(f&&!(id==='ops-production'&&editing))attachSavedDrafts({form:f,api,kind,scope:root,expectedUserId:me.id,isBusy:()=>inFlight.size>0});}
   }
   async function reload({afterMutation=false}={}){
     if(inFlight.size&&!afterMutation){pendingRefresh=true;return false;}
     const current=++serial;
+    const summary=root.querySelector('[data-list-summary]');if(summary)summary.textContent='전체 기록에서 조회하는 중입니다. 아래는 이전 조회 결과입니다.';
     try{
       const next=await call('context');if(next.items.length>1000)throw Error('품목 목록이 1,000개를 초과했습니다. 관리자에게 문의하세요.');
       const route=direct()?'quality/deliveries':section;
-      const data=await call(section==='settings'?'access':route+'?page='+page);
+      const query=new URLSearchParams({page:String(page),q:filters.text,status:filters.status,from:filters.from,to:filters.to});
+      const data=await call(section==='settings'?'access':route+'?'+query);
       const log=['materials','quality'].includes(section)?await call(route+'/history'):null;
       if(current!==serial||!root.isConnected)return false;
       if(inFlight.size&&!afterMutation){pendingRefresh=true;return false;}
-      context=next;users=data.users||[];rows=data.rows||[];more=Boolean(data.hasMore);history=log?.rows||[];
+      context=next;users=data.users||[];rows=data.rows||[];total=data.total??rows.length;displayedPage=data.page??page;page=displayedPage;more=Boolean(data.hasMore);history=log?.rows||[];
       // Keep an open edit's original version so a stale form fails safely.
       draw();return true;
-    }catch(e){if(current!==serial||!root.isConnected)return false;if(inFlight.size&&!afterMutation){pendingRefresh=true;return false;}if(!root.querySelector('[data-ops-error]'))root.innerHTML='<section class="card"><p data-ops-error role="alert"></p></section>';root.querySelector('[data-ops-error]').textContent=e.message;return false;}
+    }catch(e){if(current!==serial||!root.isConnected)return false;if(inFlight.size&&!afterMutation){pendingRefresh=true;return false;}if(!root.querySelector('[data-ops-error]'))root.innerHTML='<section class="card"><p data-ops-error role="alert"></p></section>';root.querySelector('[data-ops-error]').textContent=e.message;page=displayedPage;const summary=root.querySelector('[data-list-summary]');if(summary)summary.textContent='새 조회를 완료하지 못했습니다. 아래는 이전 조회 결과입니다. 전체 검색을 다시 눌러주세요.';return false;}
   }
   root.innerHTML='<section class="card"><p>업무 자료를 불러오는 중입니다.</p></section>';reload();
-  return {refresh(options={}){if(options.tasks)tasks=options.tasks;return reload();}};
+  return {refresh(options={}){if(options.tasks)tasks=options.tasks;return reload();},applyFilter(options={}){if(!discard())return false;forget();if(section==='quality')qualityMode=options.qualityMode==='lots'?'lots':'deliveries';filters={text:'',status:options.status||'',from:'',to:''};page=0;editing=null;selectedLot=null;selectedReview=null;return reload();}};
 }
