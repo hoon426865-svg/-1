@@ -14,7 +14,7 @@ test('입력 오류의 위치 안내·필드 수정·신청 시간 검증·실�
     browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})});
     const page=await browser.newPage({viewport:{width:390,height:844}});
     page.setDefaultTimeout(15000);page.on('pageerror',error=>errors.push(error.message));
-    await page.goto(f.config.origin);await page.locator('#login-form [name=login]').fill('001');await page.locator('#login-form [name=password]').fill(f.password);await page.locator('#login-form button').click();await page.locator('#logout').waitFor();
+    await page.goto(f.config.origin);await page.locator('#login-form [name=login]').fill('001');await page.locator('#login-form [name=password]').fill(f.password);await page.locator('#login-form button').click();await page.locator('[data-page="home"]').waitFor({state:'visible'});
     await page.locator('#menu-toggle').click();await page.locator('#app-navigation a[href="#requests"]').click();
     const form=page.locator('#work-form');await form.waitFor();
     await form.locator('[name=type]').selectOption('annual');

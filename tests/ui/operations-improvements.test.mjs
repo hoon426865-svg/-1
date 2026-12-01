@@ -37,7 +37,7 @@ test('현장 업무 개선: 전체 검색·검사 체크표·개인 초안·담�
     const second=await(await browser.newContext({viewport:{width:390,height:844}})).newPage();
     for(const page of [worker,supervisor,second]){page.setDefaultTimeout(15000);page.on('pageerror',error=>errors.push(error.message));}
     const login=async(page,name)=>{
-      await page.goto(f.config.origin);await page.locator('#login-form [name=login]').fill(name);await page.locator('#login-form [name=password]').fill(f.password);await page.locator('#login-form button').click();await page.locator('#logout').waitFor();
+      await page.goto(f.config.origin);await page.locator('#login-form [name=login]').fill(name);await page.locator('#login-form [name=password]').fill(f.password);await page.locator('#login-form button').click();await page.locator('[data-page="home"]').waitFor({state:'visible'});
     };
     const nav=async(page,name)=>{
       if(await page.locator('#menu-toggle').isVisible())await page.locator('#menu-toggle').click();
