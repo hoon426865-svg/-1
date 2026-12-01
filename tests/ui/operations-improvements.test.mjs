@@ -11,6 +11,8 @@ import {createHttpServer} from '../../lib/http.mjs';
 test('현장 업무 개선: 전체 검색·검사 체크표·개인 초안·담당 업무',{timeout:180000},async t=>{
   const f=fixture(),errors=[],screenshots=resolve('private/improvements-ui');
   await mkdir(screenshots,{recursive:true});
+  // The fixture API client and HTTP app share sessions and therefore a clock.
+  f.setTime('2026-12-01T01:00:00Z');
   const server=createHttpServer(createApplication(f.db,f.config,()=>new Date('2026-12-01T01:00:00Z')),'http://127.0.0.1');
   let browser;
   try{
