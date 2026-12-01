@@ -32,6 +32,7 @@ jobs:
           name: onwork-ui-review
           path: |
             private/quality-ui/*.png
+            private/entry-ui/*.png
             private/ui-navigation-*/admin-desktop.png
             private/ui-navigation-*/admin-mobile.png
             private/ui-navigation-*/employee-mobile.png
@@ -40,6 +41,8 @@ jobs:
             private/ui-navigation-*/admin-report.png
             private/ui-navigation-*/login-desktop.png
             private/ui-navigation-*/login-mobile.png
+            private/ui-navigation-*/work-request-desktop.png
+            private/ui-navigation-*/work-request-mobile.png
           if-no-files-found: ignore
           retention-days: 3
       - name: Package the tested Worker and static assets

@@ -93,6 +93,9 @@ test('카테고리 화면: 실제 브라우저·권한·입력 보존·반응형
       assert.match(await employee.locator('[data-quantity-preview]').innerText(),/총 7개/);
       await nav(employee,'requests');
       await employee.locator('#work-form [name=reason]').fill('작성 중인 휴가 사유');
+      for(const field of await employee.locator('#work-form input[required]:enabled,#work-form select[required]:enabled,#work-form textarea[required]:enabled').all())assert.equal(await field.isVisible(),true,'신청 필수 입력은 항상 보여야 합니다.');
+      await capture(employee,'work-request-desktop.png');await employee.setViewportSize({width:390,height:844});await capture(employee,'work-request-mobile.png');
+      assert.equal(await employee.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await employee.setViewportSize({width:1440,height:1000});
       await employee.locator('#work-filter button').click();
       await nav(employee,'settings');
       const refreshed=employee.waitForResponse(response=>new URL(response.url()).pathname==='/api/work-requests');
@@ -126,6 +129,13 @@ test('카테고리 화면: 실제 브라우저·권한·입력 보존·반응형
       await employee.locator('[data-request-same-day]').click();
       assert.equal(await employee.locator('#work-form [name=endDate]').inputValue(),startDate);
       assert.equal(await employee.locator('#work-form [name=startTime]').isDisabled(),true);
+      assert.equal(await employee.locator('#work-form [name=startTime]').isVisible(),false);
+      const timeDraft=await employee.locator('#work-form [name=startTime]').inputValue();
+      await employee.locator('#work-form [name=allDay]').selectOption('false');
+      assert.equal(await employee.locator('#work-form [name=startTime]').isVisible(),true);assert.equal(await employee.locator('#work-form [name=startTime]').isDisabled(),false);
+      assert.equal(await employee.locator('#work-form [name=startTime]').inputValue(),timeDraft);assert.equal(await employee.locator('#work-form [name=startTime]').getAttribute('required'),'');
+      await employee.locator('#work-form [name=allDay]').selectOption('true');
+      assert.equal(await employee.locator('#work-form [name=startTime]').getAttribute('required'),null);
       assert.match(await employee.locator('[data-request-preview]').innerText(),/연차.*종일 부재/);
       // Hold the real POST and the queued refresh separately to exercise both
       // sides of submission: locked submitted values, then a new editable draft.

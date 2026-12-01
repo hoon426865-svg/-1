@@ -35,6 +35,8 @@ test('품질 전용 AS 등록·재검사·납품, 도번 입고·초안 보존�
     for(const decision of ['fail','pass']){
       await page.locator('[data-action="inspect"]').click();form=page.locator('#ops-inspect');await form.waitFor();
       assert.equal(await form.locator('[name=stage] option').count(),1);assert.equal(await form.locator('[name=stage]').inputValue(),'shipping');
+      assert.equal(await form.locator('[name=sample]').inputValue(),'');assert.equal(await form.locator('[name=sample]').evaluate(node=>node.validity.valueMissing),true);
+      for(const field of await form.locator('input[required]:not([type=hidden]):enabled,select[required]:enabled,textarea[required]:enabled').all())assert.equal(await field.isVisible(),true,'검사 필수 입력이 숨겨지면 안 됩니다: '+await field.getAttribute('name'));
       await form.locator('[name=sample]').fill('5');await form.locator('[name=failed]').fill(decision==='fail'?'1':'0');await form.locator('[name=decision]').selectOption(decision);
       assert.equal(await form.locator('[name=criteria]').inputValue(),'합성 외관 기준');await form.locator('[name=measurements]').fill(decision==='fail'?'외관 불량 1개':'선별 후 외관 이상 없음');await form.locator('[name=reason]').fill(decision==='fail'?'출하검사':'선별 후 재검사');await form.locator('[name=criteriaConfirmed]').check();
       if(decision==='pass'){

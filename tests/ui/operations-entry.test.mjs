@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdir} from 'node:fs/promises';
+import {resolve} from 'node:path';
 import {chromium} from 'playwright';
 import {fixture} from '../helpers.mjs';
 import {createApplication} from '../../lib/application.mjs';
 import {createHttpServer} from '../../lib/http.mjs';
 
 test('도번 생산·중복 제출 방지·연속 입고와 납품 입력·현재 페이지 검색',{timeout:120000},async()=>{
-  const f=fixture(),errors=[];
+  const f=fixture(),errors=[],directory=resolve('private/entry-ui');await mkdir(directory,{recursive:true});
   const server=createHttpServer(createApplication(f.db,f.config),'http://127.0.0.1');let browser,releasePost;
   try{
     const admin=f.client();await admin.login('ADMIN');
@@ -17,6 +19,8 @@ test('도번 생산·중복 제출 방지·연속 입고와 납품 입력·현�
     await new Promise((ok,no)=>{server.once('error',no);server.listen(0,'127.0.0.1',ok);});f.config.origin=`http://127.0.0.1:${server.address().port}`;
     browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})});
     const page=await browser.newPage({viewport:{width:1440,height:1000}});page.on('pageerror',error=>errors.push(error.message));page.setDefaultTimeout(15000);
+    const capture=async name=>{await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));await page.screenshot({path:resolve(directory,name),fullPage:true});};
+    const requiredVisible=async f=>{for(const field of await f.locator('input[required]:not([type=hidden]):enabled,select[required]:enabled,textarea[required]:enabled').all())assert.equal(await field.isVisible(),true,'필수 입력이 접힌 영역에 숨겨지면 안 됩니다: '+await field.getAttribute('name'));};
     await page.goto(f.config.origin);await page.locator('#login-form [name=login]').fill('001');await page.locator('#login-form [name=password]').fill(f.password);await page.locator('#login-form button').click();await page.locator('#logout').waitFor();
     const nav=async name=>{await page.locator(`#app-navigation a[href="#${name}"]`).click();await page.locator(`[data-page="${name}"]`).waitFor();};
     const submit=async(form,path)=>{
@@ -31,6 +35,15 @@ test('도번 생산·중복 제출 방지·연속 입고와 납품 입력·현�
     assert.equal(await form.locator('select[name=itemId]').count(),0);
     await form.locator('[name=drawing]').fill('gc9pr9100');assert.equal(await form.locator('[name=itemId]').inputValue(),items['GC9-PR-9100'].id);
     await form.locator('[name=lotCode]').fill('ENTRY-RUN-01');await form.locator('[name=good]').fill('7');
+    await requiredVisible(form);
+    const noteSection=form.locator('details[data-entry-detail]:has([name=note])');
+    assert.equal(await noteSection.evaluate(node=>node.open),false);
+    await capture('production-entry-desktop.png');await page.setViewportSize({width:390,height:844});await capture('production-entry-mobile.png');
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await page.setViewportSize({width:1440,height:1000});
+    await noteSection.locator(':scope > summary').click();await form.locator('[name=note]').fill('합성 작업 메모 초안');
+    const draftForm=await form.elementHandle();await page.locator('#refresh').click();await page.waitForFunction(el=>!el.isConnected,draftForm);await draftForm.dispose();
+    assert.equal(await form.locator('[name=note]').inputValue(),'합성 작업 메모 초안');assert.equal(await noteSection.evaluate(node=>node.open),true);
+    assert.equal(await form.locator('[name=lotCode]').inputValue(),'ENTRY-RUN-01');await requiredVisible(form);
     let posts=0,requestBody,gotPost;const firstPost=new Promise(resolve=>gotPost=resolve),gate=new Promise(resolve=>releasePost=resolve);
     await page.route('**/api/operations/production',async route=>{
       if(route.request().method()!=='POST')return route.continue();posts++;requestBody=route.request().postDataJSON();gotPost();await gate;await route.continue();
@@ -46,7 +59,7 @@ test('도번 생산·중복 제출 방지·연속 입고와 납품 입력·현�
     await page.waitForFunction(()=>document.querySelector('#ops-production [name=lotCode]')?.value==='');
     await page.waitForFunction(()=>!document.querySelector('[data-request-slot] [aria-busy="true"]'));
     assert.equal(await form.locator('[name=good]').inputValue(),'');await original.dispose();
-    assert.equal(posts,1);assert.equal(requestBody.itemId,items['GC9-PR-9100'].id);assert.equal(requestBody.good,'7');assert.equal(f.db.prepare('SELECT count(*) n FROM ops_runs').get().n,1);
+    assert.equal(posts,1);assert.equal(requestBody.itemId,items['GC9-PR-9100'].id);assert.equal(requestBody.good,'7');assert.equal(requestBody.note,'합성 작업 메모 초안');assert.equal(f.db.prepare('SELECT count(*) n FROM ops_runs').get().n,1);
     await page.unroute('**/api/operations/production');
 
     // A committed correction cannot turn into a second production entry when refresh fails.
@@ -62,6 +75,7 @@ test('도번 생산·중복 제출 방지·연속 입고와 납품 입력·현�
 
     // Continuing keeps stable context only. The next LOT, quantity and reason are required afresh.
     await nav('materials');form=page.locator('#ops-receive');await form.waitFor();assert.equal(await form.isVisible(),true);
+    await requiredVisible(form);
     await form.locator('[name=drawing]').fill('gc9pr9100');await form.locator('[name=supplier]').fill('이번 공급업체');await form.locator('[name=lotCode]').fill('ENTRY-RCV-01');await form.locator('[name=quantity]').fill('12');
     await form.locator('[data-reason-preset="입고 확인"]').click();await form.locator('[name=keepContext]').check();await submit(form,'materials/receive');
     await page.waitForFunction(()=>document.querySelector('#ops-receive [name=drawing]')?.value==='gc9pr9100'&&document.querySelector('#ops-receive [name=lotCode]')?.value==='');
@@ -70,9 +84,16 @@ test('도번 생산·중복 제출 방지·연속 입고와 납품 입력·현�
     await page.waitForFunction(()=>document.querySelector('#ops-receive [name=drawing]')?.value==='');
     assert.deepEqual(f.db.prepare("SELECT received FROM ops_lots WHERE code LIKE 'ENTRY-RCV-%' ORDER BY code").all().map(row=>row.received),[12,3]);
 
-    await nav('quality');const quality=page.locator('[data-page="quality"]');form=page.locator('#ops-delivery');await form.waitFor();await form.locator('[name=drawing]').fill('gc9as9100');await form.locator('[name=customer]').fill('합성 납품처');await form.locator('[name=dueDate]').fill('2026-12-01');await form.locator('[name=lotCode]').fill('ENTRY-AS-01');await form.locator('[name=quantity]').fill('8');await form.locator('[data-reason-preset="정기 납품"]').click();await form.locator('[name=keepContext]').check();await submit(form,'quality/deliveries');
+    await nav('quality');const quality=page.locator('[data-page="quality"]');form=page.locator('#ops-delivery');await form.waitFor();await requiredVisible(form);
+    const dueSection=form.locator('details[data-entry-detail]:has([name=dueDate])');
+    assert.equal(await dueSection.evaluate(node=>node.open),false);await dueSection.locator(':scope > summary').click();
+    await form.locator('[name=drawing]').fill('gc9as9100');await form.locator('[name=customer]').fill('합성 납품처');await form.locator('[name=dueDate]').fill('2026-12-01');await form.locator('[name=lotCode]').fill('ENTRY-AS-01');await form.locator('[name=quantity]').fill('8');
+    const deliveryDraft=await form.elementHandle();await page.locator('#refresh').click();await page.waitForFunction(el=>!el.isConnected,deliveryDraft);await deliveryDraft.dispose();
+    assert.equal(await form.locator('[name=dueDate]').inputValue(),'2026-12-01');assert.equal(await dueSection.evaluate(node=>node.open),true);
+    await form.locator('[data-reason-preset="정기 납품"]').click();await form.locator('[name=keepContext]').check();await submit(form,'quality/deliveries');
     await page.waitForFunction(()=>document.querySelector('#ops-delivery [name=drawing]')?.value==='gc9as9100'&&document.querySelector('#ops-delivery [name=lotCode]')?.value==='');
     assert.equal(await form.locator('[name=customer]').inputValue(),'합성 납품처');assert.equal(await form.locator('[name=dueDate]').inputValue(),'2026-12-01');assert.equal(await form.locator('[name=quantity]').inputValue(),'');assert.equal(await form.locator('[name=reason]').inputValue(),'');
+    assert.equal(await dueSection.evaluate(node=>node.open),true);assert.equal(f.db.prepare("SELECT due_date FROM ops_deliveries WHERE code='ENTRY-AS-01'").get().due_date,'2026-12-01');
     await form.locator('[name=drawing]').fill('gc9as91001');await form.locator('[name=lotCode]').fill('ENTRY-AS-02');await form.locator('[name=quantity]').fill('4');await form.locator('[name=reason]').fill('다른 도번 추가');await form.locator('[name=keepContext]').uncheck();await submit(form,'quality/deliveries');
     await page.waitForFunction(()=>document.querySelectorAll('[data-page="quality"] [data-ops-list] [data-action="inspect"]').length===2);
     await form.locator('[name=customer]').fill('검색 중 보존할 초안');

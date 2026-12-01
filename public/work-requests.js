@@ -8,6 +8,7 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<'
 const clock = minute => `${String(Math.floor(minute/60)).padStart(2,'0')}:${String(minute%60).padStart(2,'0')}`;
 const stamp = value => value ? new Date(value).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}) : '—';
 const options = (items,value) => Object.entries(items).map(([key,label])=>`<option value="${esc(key)}" ${key===value?'selected':''}>${esc(label)}</option>`).join('');
+const entryGroup = (title,fields,extra='') => `<fieldset class="entry-group wide ${extra}"><legend>${title}</legend><div class="entry-fields">${fields}</div></fieldset>`;
 const period = r => `${esc(r.start_date)} ~ ${esc(r.end_date)} · ${r.all_day?'종일':`${clock(r.start_minute)} ~ ${clock(r.end_minute)} (매일)`}`;
 export function mountWorkRequests({root,api,me,employees,today,mode='requests',onChange=()=>{}}) {
   const admin = me.role === 'admin';
@@ -16,33 +17,35 @@ export function mountWorkRequests({root,api,me,employees,today,mode='requests',o
   let pending=null,drawPending=false,refreshPending=false;
   const employeeOptions = () => '<option value="">전체 직원</option>'+employees.map(e=>`<option value="${esc(e.id)}">${esc(e.number)} · ${esc(e.name)}</option>`).join('');
   function form(r={}) {
-    return `<form id="work-form" class="request-form" data-version="${r.version||''}"><label>유형<select name="type">${options(types,r.type)}</select></label>
-      <label>시작일<input type="date" name="startDate" value="${esc(r.start_date||today)}" required></label><label>종료일<input type="date" name="endDate" value="${esc(r.end_date||today)}" required></label>
-      <div class="work-date-shortcuts wide"><button type="button" class="secondary" data-request-today>오늘 날짜</button><button type="button" class="secondary" data-request-same-day>하루만 신청</button><span>하루만 신청하면 종료일이 시작일과 같아집니다.</span></div>
-      <label>시간 구분<select name="allDay"><option value="false" ${!r.all_day?'selected':''}>시간 지정</option><option value="true" ${r.all_day?'selected':''}>종일 부재</option></select></label>
-      <label data-time-field>시작 시각<input type="time" name="startTime" value="${clock(r.start_minute??18*60)}"></label><label data-time-field>종료 시각<input name="endTime" placeholder="20:00 또는 24:00" pattern="([01][0-9]|2[0-3]):[0-5][0-9]|24:00" value="${clock(r.end_minute??20*60)}"></label>
-      <p class="entry-preview wide" data-request-preview role="status" aria-live="polite"></p>
-      <label class="wide">신청 사유<textarea name="reason" maxlength="500" required>${esc(r.reason)}</textarea></label>
-      ${r.id?'<label class="wide">변경 사유<textarea name="changeReason" maxlength="500" required></textarea></label>':''}
-      <details class="form-help wide"><summary>기간·시간 입력 안내</summary><p>기간 내 모든 날짜에 같은 시간이 적용됩니다. 주말·공휴일도 포함되므로 제외할 날짜는 나누어 신청하세요. 자정을 넘는 근무는 날짜별로 나누어 입력하세요. 종일 부재는 00:00~24:00로 기록하며 휴가 차감량을 의미하지 않습니다.</p></details>
-      <button class="primary">${r.id?'수정 후 재신청':'신청하기'}</button>${r.id?'<button type="button" class="secondary" id="cancel-edit">수정 취소</button>':''}<p role="alert" class="task-error wide"></p></form>`;
+    return `<form id="work-form" class="request-form structured-form" data-version="${r.version||''}">
+      ${entryGroup('1. 신청 내용',`<label class="wide">신청 유형<select name="type">${options(types,r.type)}</select></label>
+        <label>시작일<input type="date" name="startDate" value="${esc(r.start_date||today)}" required></label><label>종료일<input type="date" name="endDate" value="${esc(r.end_date||today)}" required></label>
+        <div class="work-date-shortcuts wide"><button type="button" class="secondary" data-request-today>오늘 날짜</button><button type="button" class="secondary" data-request-same-day>하루만 신청</button><span>하루 신청은 시작일과 종료일을 같게 맞춥니다.</span></div>`)}
+      ${entryGroup('2. 신청 시간',`<label class="wide">시간 구분<select name="allDay"><option value="false" ${!r.all_day?'selected':''}>시간 지정</option><option value="true" ${r.all_day?'selected':''}>종일 부재</option></select></label>
+        <label data-time-field>시작 시각<input type="time" name="startTime" value="${clock(r.start_minute??18*60)}"></label><label data-time-field>종료 시각<input name="endTime" placeholder="예: 20:00 · 자정은 24:00" pattern="([01][0-9]|2[0-3]):[0-5][0-9]|24:00" value="${clock(r.end_minute??20*60)}"></label>
+        <p class="form-help wide" data-all-day-note hidden>종일 부재는 시각을 입력하지 않아도 됩니다.</p>`)}
+      ${entryGroup('3. 사유와 확인',`<label class="wide">신청 사유<textarea name="reason" maxlength="500" placeholder="신청하는 이유를 적어 주세요." required>${esc(r.reason)}</textarea></label>
+        ${r.id?'<label class="wide">변경 사유<textarea name="changeReason" maxlength="500" placeholder="기존 신청에서 바꾸는 내용을 적어 주세요." required></textarea></label>':''}
+        <p class="entry-preview wide" data-request-preview role="status" aria-live="polite"></p>`)}
+      <details class="form-help wide"><summary>기간·시간 입력 안내</summary><p>여러 날을 선택하면 주말·공휴일을 포함해 매일 같은 시간이 적용됩니다. 제외할 날짜와 자정을 넘는 근무는 나누어 신청하세요.</p><p>종일 부재는 00:00~24:00 기록입니다. 연차·월차 잔여 일수나 자동 차감은 계산하지 않습니다. 대기·승인된 신청과 같은 시간으로 중복 신청할 수 없습니다.</p></details>
+      <div class="form-actions wide">${r.id?'<button type="button" class="secondary" id="cancel-edit">수정 취소</button>':''}<button class="primary">${r.id?'수정 후 재신청':'신청하기'}</button></div><p role="alert" class="task-error wide"></p></form>`;
   }
   function draw() {
     if(!root.isConnected)return;
     if(pending){drawPending=true;return;}
     const drafts=captureDrafts(root);
-    root.innerHTML = mode==='report' ? `<section class="card"><h2>신청·생산 참고 내역</h2><form id="work-report" class="request-form"><label>연도<input name="year" type="number" inputmode="numeric" step="1" min="1900" max="9998" value="${today.slice(0,4)}" required></label><label>월<select name="month"><option value="">연간 전체</option>${Array.from({length:12},(_,i)=>`<option value="${String(i+1).padStart(2,'0')}">${i+1}월</option>`).join('')}</select></label><label>직원<select name="employeeId">${employeeOptions()}</select></label><button class="secondary">집계 조회</button><p role="alert" class="task-error wide"></p></form><div id="report-result">${report?reportView(report):'<p>연도와 월을 선택해 조회하세요.</p>'}</div>      <div data-work-history>${history?`<h3>변경·처리 이력</h3>${history.map(h=>`<article class="request-item"><strong>버전 ${h.version} · ${esc(actions[h.action])} · ${esc(h.actor_login)} · ${stamp(h.occurred_at)}</strong><p class="request-text">${esc(h.comment)}</p><p>${esc(types[h.snapshot.type])} · ${esc(statuses[h.snapshot.status])} · ${period(h.snapshot)}</p><p class="request-text">신청 사유: ${esc(h.snapshot.reason)}</p></article>`).join('')}`:''}</div><p data-work-error role="alert" class="task-error"></p></section>` : `<section class="card" id="work-requests"><h2>${admin?'근무 변경 신청 관리':'내 근무 변경 신청'}</h2>
-      <p>신청·승인 기록을 보존합니다. 연차·월차 부여, 잔여 일수, 자동 차감은 계산하지 않습니다.</p>
+    root.innerHTML = mode==='report' ? `<section class="card"><h2>신청·생산 참고 내역</h2><form id="work-report" class="request-form structured-form entry-filter-form">${entryGroup('조회 조건',`<label>연도<input name="year" type="number" inputmode="numeric" step="1" min="1900" max="9998" value="${today.slice(0,4)}" required></label><label>월<select name="month"><option value="">연간 전체</option>${Array.from({length:12},(_,i)=>`<option value="${String(i+1).padStart(2,'0')}">${i+1}월</option>`).join('')}</select></label><label class="wide">직원<select name="employeeId">${employeeOptions()}</select></label><div class="form-actions wide"><button class="secondary">집계 조회</button></div>`,'entry-filter')}<p role="alert" class="task-error wide"></p></form><div id="report-result">${report?reportView(report):'<p>연도와 월을 선택해 조회하세요.</p>'}</div>      <div data-work-history>${history?`<h3>변경·처리 이력</h3>${history.map(h=>`<article class="request-item"><strong>버전 ${h.version} · ${esc(actions[h.action])} · ${esc(h.actor_login)} · ${stamp(h.occurred_at)}</strong><p class="request-text">${esc(h.comment)}</p><p>${esc(types[h.snapshot.type])} · ${esc(statuses[h.snapshot.status])} · ${period(h.snapshot)}</p><p class="request-text">신청 사유: ${esc(h.snapshot.reason)}</p></article>`).join('')}`:''}</div><p data-work-error role="alert" class="task-error"></p></section>` : `<section class="card" id="work-requests"><h2>${admin?'근무 변경 신청 관리':'내 근무 변경 신청'}</h2>
+      <p class="small">${admin?'직원의 신청을 확인하고 승인·반려를 기록하세요.':'신청 내용과 시간을 입력한 뒤 사유를 확인해 제출하세요.'}</p>
       ${admin?'':form(editing||{})}
-      <form id="work-filter" class="request-form"><label>기간 시작<input name="from" type="date" value="${esc(filters.from)}"></label><label>기간 종료<input name="to" type="date" value="${esc(filters.to)}"></label>
-      ${admin?`<label>직원<select name="employeeId">${employeeOptions()}</select></label>`:''}<label>유형<select name="type"><option value="">전체 유형</option>${options(types,filters.type)}</select></label><label>상태<select name="status"><option value="">전체 상태</option>${options(statuses,filters.status)}</select></label><button class="secondary">조회</button><p role="alert" class="task-error wide"></p></form>
-      <p class="small">조회 기간과 겹치는 신청을 표시합니다. 대기·승인 신청은 유형에 관계없이 같은 시간에 중복할 수 없습니다.</p>
+      <form id="work-filter" class="request-form structured-form entry-filter-form">${entryGroup('신청 내역 조회',`<label>조회 시작일<input name="from" type="date" value="${esc(filters.from)}"></label><label>조회 종료일<input name="to" type="date" value="${esc(filters.to)}"></label>
+        ${admin?`<label class="wide">직원<select name="employeeId">${employeeOptions()}</select></label>`:''}<label>신청 유형<select name="type"><option value="">전체 유형</option>${options(types,filters.type)}</select></label><label>처리 상태<select name="status"><option value="">전체 상태</option>${options(statuses,filters.status)}</select></label>
+        <p class="form-help wide">날짜를 비우면 전체 기간을 조회합니다. 선택 기간과 겹치는 신청도 표시합니다.</p><div class="form-actions wide"><button class="secondary">조회</button></div>`,'entry-filter')}<p role="alert" class="task-error wide"></p></form>
       <div class="request-list">${items.map(r=>`<article class="request-item"><h3>${esc(types[r.type])} <span class="badge ${r.status==='approved'?'green':r.status==='rejected'?'red':'amber'}">${esc(statuses[r.status])}</span> ${admin?`· ${esc(r.employee_number)} ${esc(r.employee_name)}`:''}</h3><p>${period(r)}</p><p class="request-text">${esc(r.reason)}</p>
         <p class="small">신청 ${stamp(r.created_at)} · 버전 ${r.version}</p><p class="request-text">최근 관리자 처리: ${esc(r.actor_login||'—')} · ${stamp(r.decided_at)} · ${esc(r.comment||'—')}</p>
         <div class="employee-actions"><button class="secondary" data-history="${esc(r.id)}">변경·처리 이력</button>${!admin&&r.status!=='approved'?`<button class="secondary" data-edit="${esc(r.id)}">수정·재신청</button>`:''}</div>
-        ${admin?`<form data-decision="${esc(r.id)}" data-version="${r.version}" class="request-form"><label>처리<select name="action">${r.status==='pending'?'<option value="approved">승인</option><option value="rejected">반려</option>':'<option value="reopen">재검토로 되돌리기</option>'}</select></label><label class="wide">관리자 의견·정정 사유<textarea name="comment" maxlength="500" required></textarea></label><button class="primary">처리 저장</button><p role="alert" class="task-error wide"></p></form>`:''}</article>`).join('')||'<p class="empty">신청이 없습니다.</p>'}</div>
+        ${admin?`<form data-decision="${esc(r.id)}" data-version="${r.version}" class="request-form structured-form">${entryGroup('신청 처리',`<label class="wide">처리 방법<select name="action">${r.status==='pending'?'<option value="approved">승인</option><option value="rejected">반려</option>':'<option value="reopen">재검토로 되돌리기</option>'}</select></label><label class="wide">관리자 의견·정정 사유<textarea name="comment" maxlength="500" placeholder="처리 이유를 남겨 주세요." required></textarea></label>`)}<div class="form-actions wide"><button class="primary">처리 저장</button></div><p role="alert" class="task-error wide"></p></form>`:''}</article>`).join('')||'<p class="empty">신청이 없습니다.</p>'}</div>
       <div data-work-history>${history?`<h3>변경·처리 이력</h3>${history.map(h=>`<article class="request-item"><strong>버전 ${h.version} · ${esc(actions[h.action])} · ${esc(h.actor_login)} · ${stamp(h.occurred_at)}</strong><p class="request-text">${esc(h.comment)}</p><p>${esc(types[h.snapshot.type])} · ${esc(statuses[h.snapshot.status])} · ${period(h.snapshot)}</p><p class="request-text">신청 사유: ${esc(h.snapshot.reason)}</p></article>`).join('')}`:''}</div>
-      <p class="small">승인된 신청을 정정하려면 관리자가 의견을 남겨 재검토로 돌린 후 직원이 수정합니다. 재검토 중에는 승인 집계에서 제외되며 이전 승인·반려 기록은 이력에 남습니다.</p><p data-work-error role="alert" class="task-error"></p></section>
+      <details class="form-help"><summary>승인·수정 처리 안내</summary><p>승인된 신청은 관리자가 재검토로 돌린 후 직원이 수정합니다. 재검토 중에는 승인 집계에서 제외되며 이전 처리 이력은 보존합니다.</p><p>연차·월차 부여, 잔여 일수, 자동 차감은 계산하지 않습니다.</p></details><p data-work-error role="alert" class="task-error"></p></section>
 `;
     if(admin) {
       const employeeFilter=root.querySelector('#work-filter [name="employeeId"]');
@@ -57,8 +60,9 @@ export function mountWorkRequests({root,api,me,employees,today,mode='requests',o
         if(pending)return;
         for(const key of ['startTime','endTime']){
           const field=requestForm.elements[key];field.disabled=timeMode.value==='true';field.required=timeMode.value!=='true';
-          field.closest('label').classList.toggle('field-inactive',field.disabled);
+          const label=field.closest('label');label.classList.toggle('field-inactive',field.disabled);label.hidden=field.disabled;
         }
+        requestForm.querySelector('[data-all-day-note]').hidden=timeMode.value!=='true';
         const from=requestForm.elements.startDate.value,to=requestForm.elements.endDate.value;
         requestForm.elements.endDate.min=from;
         const preview=requestForm.querySelector('[data-request-preview]');
