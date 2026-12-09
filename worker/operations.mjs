@@ -1,4 +1,5 @@
 import {formDrafts} from './form-drafts.mjs';
+import {notices} from './notices.mjs';
 import {normalizeTemplate,validateChecklist} from '../public/quality-checklist-domain.js';
 import {all,one,check,audit} from './d1.mjs';
 import {koreaNow} from '../public/domain.js';
@@ -111,6 +112,7 @@ export async function operations(db,tx,user,url,method,body,stamp){
   if(path==='materials'||path.startsWith('materials/'))check(permissions.materials,403,'자재 담당자 권한이 필요합니다.');
   if(path==='quality'||path.startsWith('quality/'))check(permissions.quality,403,'품질 담당자 권한이 필요합니다.');
   if(path==='drafts')return formDrafts(db,tx,user,url,method,body,stamp,permissions);
+  if(path==='notices'||path.startsWith('notices/'))return notices(db,tx,user,url,method,body,stamp);
   if(method==='GET'){
     if(path==='workqueue')return workqueue(db,user,permissions,stamp);
     if(path==='context')return {permissions,items:await all(db,'SELECT * FROM ops_items ORDER BY model,drawing LIMIT 1001')};

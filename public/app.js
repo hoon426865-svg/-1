@@ -1,3 +1,4 @@
+import {mountNoticeBoard,mountNoticeManager} from './notices.js';
 import {mountWorkqueue} from './workqueue.js';
 import {mountOperations} from './operations.js';
 import {mountAdminAccounts} from './admin-accounts.js';
@@ -16,7 +17,7 @@ const screen = document.querySelector('#screen');
 const account = document.querySelector('#account');
 let me = null, state = null, selectedDate = '', epoch = 0;
 let authMode = 'password';
-let requestPanels = new Map(),queuedWork=null,workqueuePanel=null;
+let requestPanels = new Map(),queuedWork=null,workqueuePanel=null,noticeBoardPanel=null;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 const time = value => value ? esc(value.slice(0, 5)) : '—';
 const notice = message => { document.querySelector('#notice').textContent = message; };
@@ -26,7 +27,7 @@ function clearSession(message = '') {
   clearEnrollmentInvites();
   epoch++;
   me = null; state = null; selectedDate = '';
-  requestPanels.clear();queuedWork=null;workqueuePanel=null;resetNavigation();
+  requestPanels.clear();queuedWork=null;workqueuePanel=null;noticeBoardPanel=null;resetNavigation();
   account.replaceChildren();
   history.replaceState(null, '', '/login');
   renderLogin();
@@ -99,7 +100,7 @@ function renderLogin() {
 }
 function renderSetup() {
   me = null; state = null;
-  requestPanels.clear();queuedWork=null;workqueuePanel=null;resetNavigation();
+  requestPanels.clear();queuedWork=null;workqueuePanel=null;noticeBoardPanel=null;resetNavigation();
   account.replaceChildren();
   history.replaceState(null, '', '/setup');
   screen.innerHTML = `<section class="card auth-card"><h1>최초 관리자 설정</h1><p>온워크를 관리할 첫 계정을 만드세요. 최초 한 번만 생성할 수 있으며, 직원 계정은 이후 관리자 화면에서 등록합니다.</p>
@@ -134,7 +135,7 @@ function renderAccount() {
 function renderPassword() {
   clearEnrollmentInvites();
   state = null;
-  requestPanels.clear();queuedWork=null;workqueuePanel=null;resetNavigation();
+  requestPanels.clear();queuedWork=null;workqueuePanel=null;noticeBoardPanel=null;resetNavigation();
   renderAccount();
   screen.innerHTML = `<section class="card auth-card"><h1>임시 비밀번호 변경</h1><p>계속하려면 본인만 아는 12~128자의 새 비밀번호를 설정하세요.</p><form id="password-form">
     <label>현재 비밀번호<input name="currentPassword" type="password" autocomplete="current-password" required></label>
@@ -154,7 +155,7 @@ async function load({afterLogin=false} = {}) {
   if (requestEpoch !== epoch) return;
   if (location.origin !== setup.appOrigin) {
     me = null; state = null;
-    requestPanels.clear();queuedWork=null;workqueuePanel=null;resetNavigation();
+    requestPanels.clear();queuedWork=null;workqueuePanel=null;noticeBoardPanel=null;resetNavigation();
     account.replaceChildren();
     screen.innerHTML = `<section class="card auth-card"><h1>앱 접속 주소 확인</h1><p>현재 미리보기 주소가 서버에 설정된 주소와 다릅니다. 아래 주소를 별도 브라우저 탭에서 열어 주세요.</p><a href="${esc(setup.appOrigin)}/login" target="_blank" rel="noopener noreferrer">${esc(setup.appOrigin)}</a></section>`;
     return;
@@ -163,7 +164,7 @@ async function load({afterLogin=false} = {}) {
   try { await api('/api/origin-check', {}); }
   catch (error) {
     me = null; state = null; account.replaceChildren();
-    requestPanels.clear();queuedWork=null;workqueuePanel=null;resetNavigation();
+    requestPanels.clear();queuedWork=null;workqueuePanel=null;noticeBoardPanel=null;resetNavigation();
     screen.innerHTML = `<section class="card auth-card"><h1>접속 확인</h1><p role="alert">${esc(error.message)}</p><button class="primary" id="retry-origin">다시 확인</button></section>`;
     document.querySelector('#retry-origin').onclick = () => load().catch(failure => notice(failure.message));
     return;
@@ -208,11 +209,11 @@ async function load({afterLogin=false} = {}) {
 }
 function render() {
   if (!me || !state) return;
-  const drafts = captureDrafts(screen);workqueuePanel=null;
+  const drafts = captureDrafts(screen);workqueuePanel=null;noticeBoardPanel=null;
   const legacyOpen = Boolean(screen.querySelector('.legacy-production[open]'));
   if (me.role === 'admin') renderAdmin(); else renderEmployee();
   if (!me || !state) return;
-  screen.insertAdjacentHTML('beforeend', `<div data-page="requests" hidden>${heading('근무 신청',me.role==='admin'?'직원의 신청을 검토하고 처리 이력을 확인하세요.':'내 근무 변경 신청과 처리 이력을 확인하세요.')}<div data-request-slot="requests"></div></div>${me.role==='admin'?`<div data-page="reports" hidden>${heading('통계·보고서','직원별 월간·연간 기록을 조회하세요.')}<div data-request-slot="attendance-report"></div><div data-request-slot="report"></div></div>`:''}<div data-page="settings" hidden>${heading('설정','현재 로그인한 계정과 앱 정보')}<section class="card"><h2>내 계정</h2><dl class="account-details"><div><dt>계정</dt><dd>${esc(me.login)}</dd></div><div><dt>권한</dt><dd>${me.role==='admin'?'관리자':'직원'}</dd></div><div><dt>로그인 방식</dt><dd>${authMode==='passkey'?'패스키 · 기기 PIN 또는 생체인증':'비밀번호'}</dd></div><div><dt>시간 기준</dt><dd>한국 시간 (Asia/Seoul)</dd></div></dl><div class="employee-actions"><button type="button" class="secondary" id="settings-refresh">최신 자료 불러오기</button><button type="button" class="secondary" id="settings-logout">로그아웃</button></div></section>${me.role==='admin'?'<div data-request-slot="test-reset"></div>':''}</div>`);
+  screen.insertAdjacentHTML('beforeend', `<div data-page="requests" hidden>${heading('근무 신청',me.role==='admin'?'직원의 신청을 검토하고 처리 이력을 확인하세요.':'내 근무 변경 신청과 처리 이력을 확인하세요.')}<div data-request-slot="requests"></div></div>${me.role==='admin'?`<div data-page="reports" hidden>${heading('통계·보고서','직원별 월간·연간 기록을 조회하세요.')}<div data-request-slot="attendance-report"></div><div data-request-slot="report"></div></div>`:''}<div data-page="settings" hidden>${heading('설정','현재 로그인한 계정과 앱 정보')}<section class="card"><h2>내 계정</h2><dl class="account-details"><div><dt>계정</dt><dd>${esc(me.login)}</dd></div><div><dt>권한</dt><dd>${me.role==='admin'?'관리자':'직원'}</dd></div><div><dt>로그인 방식</dt><dd>${authMode==='passkey'?'패스키 · 기기 PIN 또는 생체인증':'비밀번호'}</dd></div><div><dt>시간 기준</dt><dd>한국 시간 (Asia/Seoul)</dd></div></dl><div class="employee-actions"><button type="button" class="secondary" id="settings-refresh">최신 자료 불러오기</button><button type="button" class="secondary" id="settings-logout">로그아웃</button></div></section>${me.role==='admin'?'<div data-request-slot="notices-admin"></div><div data-request-slot="test-reset"></div>':''}</div>`);
   screen.querySelector('[data-page="production"] .page-heading').insertAdjacentHTML('afterend','<div data-request-slot="ops-production"></div>');
   for(const [key,label] of [['materials','자재 관리'],['quality','품질 관리']])if(me.operations?.[key])screen.insertAdjacentHTML('beforeend',`<div data-page="${key}" hidden>${heading(label,key==='materials'?'LOT별 입출고·재고와 처리 이력':'검사 결과와 부적합 LOT 관리')}<div data-request-slot="ops-${key}"></div></div>`);
   if(me.role==='admin')screen.querySelector('[data-page="settings"]').insertAdjacentHTML('beforeend','<div data-request-slot="ops-settings"></div>');
@@ -237,13 +238,13 @@ function render() {
   document.querySelector('#settings-logout').onclick=()=>document.querySelector('#logout').click();
   mountNavigation(me,page=>{
     notice('');
-    if(page==='home'){if(workqueuePanel)workqueuePanel.refresh();else{const root=screen.querySelector('[data-workqueue]');if(root)workqueuePanel=mountWorkqueue({root,api,me,onOpen:(page,filter)=>{queuedWork={page,filter};location.hash=page;}});}}
-    for(const mode of page==='requests'?['requests']:page==='reports'?['attendance-report','report']:page==='settings'&&me.role==='admin'?[...(authMode==='passkey'?['admin-accounts']:[]),'ops-settings','test-reset']:page==='production'?['ops-production']:['materials','quality'].includes(page)?['ops-'+page]:[]){
+    if(page==='home'){if(noticeBoardPanel)noticeBoardPanel.refresh();else{const root=screen.querySelector('[data-notice-board]');if(root)noticeBoardPanel=mountNoticeBoard({root,api,me,onManage:()=>{location.hash='settings';}});}if(workqueuePanel)workqueuePanel.refresh();else{const root=screen.querySelector('[data-workqueue]');if(root)workqueuePanel=mountWorkqueue({root,api,me,onOpen:(page,filter)=>{queuedWork={page,filter};location.hash=page;}});}}
+    for(const mode of page==='requests'?['requests']:page==='reports'?['attendance-report','report']:page==='settings'&&me.role==='admin'?['notices-admin',...(authMode==='passkey'?['admin-accounts']:[]),'ops-settings','test-reset']:page==='production'?['ops-production']:['materials','quality'].includes(page)?['ops-'+page]:[]){
       if(requestPanels.has(mode))continue;
       const root=document.createElement('div');
       screen.querySelector(`[data-request-slot="${mode}"]`).append(root);
-      const mount=mode==='admin-accounts'?mountAdminAccounts:mode.startsWith('ops-')?mountOperations:mode==='test-reset'?mountTestDataReset:mode==='attendance-report'?mountAttendanceReports:mountWorkRequests;
-      const controller=mount({root,api,me,tasks:state.tasks,employees:state.employees,today:state.today,mode,onChange:async()=>{if(mode.startsWith('ops-')){await load();return;}if(mode==='test-reset'){await load();notice('선택한 테스트 기록을 삭제했습니다.');return;}requestPanels.get('report')?.refresh();requestPanels.get('attendance-report')?.refresh();}});
+      const mount=mode==='notices-admin'?mountNoticeManager:mode==='admin-accounts'?mountAdminAccounts:mode.startsWith('ops-')?mountOperations:mode==='test-reset'?mountTestDataReset:mode==='attendance-report'?mountAttendanceReports:mountWorkRequests;
+      const controller=mount({root,api,me,tasks:state.tasks,employees:state.employees,today:state.today,mode,onChange:async()=>{if(mode==='notices-admin'){noticeBoardPanel?.refresh();return;}if(mode.startsWith('ops-')){await load();return;}if(mode==='test-reset'){await load();notice('선택한 테스트 기록을 삭제했습니다.');return;}requestPanels.get('report')?.refresh();requestPanels.get('attendance-report')?.refresh();}});
       requestPanels.set(mode,{root,...controller});
     }
     if(queuedWork?.page===page){const requested=queuedWork;queuedWork=null;requestPanels.get(page==='requests'?'requests':'ops-'+page)?.applyFilter?.(requested.filter);}
@@ -272,7 +273,7 @@ function home(person) {
     admin?homeMetric('야근 검토',today.filter(needsReview).length,{unit:'건',icon:'requests',tone:'metric-review'}):homeMetric('기본집계 시작',attendanceStartTime(today[0])?.slice(0,5)||'—',{icon:'attendance'}),
   ].join('');
   const links=menuItems.filter(item=>['attendance','production','materials','quality','requests',...(admin?['employees','reports']:[])].includes(item.id)&&(!item.permission||me.operations?.[item.permission])).map(item=>`<a href="#${item.id}"><span class="quick-icon" aria-hidden="true">${navIcon(item.id)}</span><span class="quick-content"><strong>${item.label}</strong><span class="quick-description">${item.description||({employees:'직원 정보와 계정 관리',reports:'월간·연간 내역 조회',materials:'도번으로 입고 · 재고 확인',quality:'AS 납품 검사 · 부품 입고 검사'}[item.id]||'업무 화면 열기')}</span></span><span class="quick-arrow" aria-hidden="true">›</span></a>`).join('');
-  return `<div data-page="home" hidden>${heading('홈',`${person?person.name+' · ':''}${state.today} 오늘의 업무 현황`)}<section class="card overview-card"><div class="section-heading"><h2>오늘의 현황</h2><span class="overview-date">${navIcon('attendance')}한국 시간 기준</span></div><div class="home-stats">${metrics}</div></section><section class="card" data-workqueue></section><section class="card"><h2>자주 쓰는 기능</h2><div class="quick-links">${links}</div></section></div>`;
+  return `<div data-page="home" hidden>${heading('홈',`${person?person.name+' · ':''}${state.today} 오늘의 업무 현황`)}<section class="card announcement-board" data-notice-board></section><section class="card overview-card"><div class="section-heading"><h2>오늘의 현황</h2><span class="overview-date">${navIcon('attendance')}한국 시간 기준</span></div><div class="home-stats">${metrics}</div></section><section class="card" data-workqueue></section><section class="card"><h2>자주 쓰는 기능</h2><div class="quick-links">${links}</div></section></div>`;
 }
 function renderEmployee() {
   const person = state.employees.find(item => item.id === me.employeeId);

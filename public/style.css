@@ -451,3 +451,33 @@ input[aria-invalid="true"],select[aria-invalid="true"],textarea[aria-invalid="tr
 .workqueue-item strong { color:#126558;font-size:1.35rem;white-space:nowrap; }
 .workqueue-item:hover { background:#e9f4ef;border-color:#4d8b77; }
 @media(max-width:700px) { .workqueue-grid { grid-template-columns:1fr; } .saved-draft-actions button { flex:1; } }
+
+/* Announcements stay above daily work and keep long text inside narrow screens. */
+.announcement-board .section-heading,.announcement-manager .section-heading { align-items:center;gap:1rem;flex-wrap:wrap; }
+.announcement-toolbar { display:flex;gap:.5rem;flex-wrap:wrap; }
+.announcement-item { border:1px solid #cfdae2;border-radius:8px;background:#fff;margin-top:.65rem;overflow:hidden; }
+.announcement-important { border-color:#b3cdc1;border-left:4px solid #246957;background:#f5faf7; }
+.announcement-item>details>summary { display:flex;flex-direction:column;align-items:flex-start;gap:.4rem;padding:1rem;cursor:pointer; }
+.announcement-title { display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;min-width:0;overflow-wrap:anywhere; }
+.announcement-title strong { font-size:1rem;line-height:1.5; }
+.announcement-badge { font-size:.875rem;line-height:1.4;font-weight:700;border-radius:4px;padding:.2rem .45rem;background:#216252;color:#fff;flex:none; }
+.announcement-meta { font-size:.875rem;color:#536b7c;overflow-wrap:anywhere; }
+.announcement-body { margin:0 1rem;padding:1rem 0;border-top:1px solid #dbe5e8;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;font-size:1rem; }
+.announcement-period { margin:.3rem 1rem 1rem;overflow-wrap:anywhere; }
+.announcement-empty { margin:0;color:#536b7c;font-size:.95rem; }
+.announcement-board [data-notice-board-status]:empty { display:none; }
+.announcement-board [data-notice-more] { margin-top:.75rem; }
+.announcement-editor { border:1px solid #cfdae2;border-radius:8px;margin-top:1rem;padding:1rem; }
+.announcement-editor>summary { cursor:pointer;padding:.4rem 0;font-size:1rem; }
+.announcement-editor>form { margin-top:1.25rem; }
+.announcement-editor textarea[name=body] { min-height:180px; }
+.announcement-manager .announcement-item>button { margin:0 1rem 1rem; }
+.announcement-manager .ops-pagination { display:flex;gap:.75rem;margin-top:1rem; }
+.announcement-manager .ops-pagination>button { flex:1; }
+@media(max-width:600px) {
+  .announcement-board .section-heading,.announcement-manager .section-heading { align-items:flex-start; }
+  .announcement-toolbar { width:100%; }.announcement-toolbar button { flex:1; }
+  .announcement-editor { padding:.8rem; }
+  .announcement-item>details>summary { padding:.85rem; }
+  .announcement-title strong { font-size:1rem; }
+}

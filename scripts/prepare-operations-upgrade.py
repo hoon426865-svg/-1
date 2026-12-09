@@ -16,7 +16,7 @@ KNOWN_MIGRATIONS = [
     '0004_passkey_administration.sql', '0005_attendance_reports.sql',
     '0006_paid_break_policy.sql', '0007_test_data_reset.sql',
     '0008_operations.sql', '0009_quality_deliveries.sql',
-    '0010_quality_checklists.sql', '0011_form_drafts.sql',
+    '0010_quality_checklists.sql', '0011_form_drafts.sql', '0012_notices.sql',
 ]
 MIGRATIONS = sorted((ROOT / 'migrations').glob('[0-9][0-9][0-9][0-9]_*.sql'))
 LATEST_STAGE = len(KNOWN_MIGRATIONS)
@@ -75,7 +75,7 @@ def check_integrity(db):
 
 
 def reference_schemas():
-    require([file.name for file in MIGRATIONS] == KNOWN_MIGRATIONS, 'Expected exactly eleven known migration files')
+    require([file.name for file in MIGRATIONS] == KNOWN_MIGRATIONS, 'Expected exactly twelve known migration files')
     db = sqlite3.connect(':memory:')
     snapshots, column_snapshots = {}, {}
     try:

@@ -6,7 +6,7 @@ test('패스키 로그인 전에 화면 모듈을 제공하고 보호된 API 권
   const f=await fixture({passkey:true});
   try {
     const guest=f.client();
-    for(const path of ['/catalog-import.js','/navigation.js','/drafts.js','/form-feedback.js','/quality-checklist.js','/quality-checklist-domain.js','/saved-drafts.js','/workqueue.js','/attendance-report.js','/attendance-view.js','/test-data-reset.js']) {
+    for(const path of ['/catalog-import.js','/navigation.js','/drafts.js','/form-feedback.js','/quality-checklist.js','/quality-checklist-domain.js','/saved-drafts.js','/workqueue.js','/notices.js','/attendance-report.js','/attendance-view.js','/test-data-reset.js']) {
       const response=await guest.call(path);
       assert.equal(response.status,200);
       assert.match(response.headers.get('content-type'),/javascript/);

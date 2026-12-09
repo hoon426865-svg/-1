@@ -56,8 +56,9 @@ def verify(expected_path, export_path, output):
             for table in module.VOLATILE:
                 if db.execute('SELECT count(*) FROM "'+table+'"').fetchone()[0]:
                     raise ValueError('Ephemeral credentials must not be migrated: '+table)
-            if 'form_drafts' not in expected['tables'] and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='form_drafts'").fetchone() and db.execute('SELECT 1 FROM form_drafts LIMIT 1').fetchone():
-                raise ValueError('Target contains drafts absent from the source')
+            for table, label in [('form_drafts','drafts'),('notices','notices')]:
+                if table not in expected['tables'] and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone() and db.execute('SELECT 1 FROM "'+table+'" LIMIT 1').fetchone():
+                    raise ValueError('Target contains '+label+' absent from the source')
             # Fresh legacy migration must not contain unexpected passkeys or
             # live enrollment/admin authorizations before service is enabled.
             for table in ['passkeys','passkey_challenges','passkey_used_tickets','passkey_invites','passkey_admin_challenges','passkey_account_state']:

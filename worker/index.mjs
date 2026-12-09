@@ -84,8 +84,9 @@ export async function handle(request,env,clock=()=>new Date(),diagnostics={}){
     check(request.headers.get('origin')===config.origin,403,'허용되지 않은 요청 출처입니다.');
     check(request.headers.get('content-type')?.startsWith('application/json'),415,'JSON 요청이 필요합니다.');
     // Bound actual streamed bytes, including requests without Content-Length.
+    const maxBytes=method==='POST'&&path==='/api/operations/notices'?32768:16384;
     const reader=request.body?.getReader();let length=0;const chunks=[];
-    if(reader)while(true){const chunk=await reader.read();if(chunk.done)break;length+=chunk.value.length;if(length>16384){await reader.cancel();check(false,413,'요청이 너무 큽니다.');}chunks.push(chunk.value);}
+    if(reader)while(true){const chunk=await reader.read();if(chunk.done)break;length+=chunk.value.length;if(length>maxBytes){await reader.cancel();check(false,413,'요청이 너무 큽니다.');}chunks.push(chunk.value);}
     const bytes=new Uint8Array(length);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
     try{body=JSON.parse(new TextDecoder().decode(bytes));}catch{check(false,400,'JSON 형식을 확인하세요.');}
     check(body&&typeof body==='object'&&!Array.isArray(body),400,'요청 형식을 확인하세요.');
@@ -268,7 +269,7 @@ export async function handle(request,env,clock=()=>new Date(),diagnostics={}){
   if(path==='/setup'&&!await setupNeeded(db))return new Response(null,{status:303,headers:{Location:'/login'}});
   const pages=['/','/login','/setup','/employee','/attendance','/production','/admin'];
   const installAssets={'/manifest.webmanifest':'application/manifest+json; charset=utf-8','/icons/onwork-192.png':'image/png','/icons/onwork-512.png':'image/png','/icons/onwork-maskable-512.png':'image/png','/icons/apple-touch-icon.png':'image/png'};
-  const assets=['/catalog-import.js','/operations-domain.js','/operations.js','/form-feedback.js','/quality-checklist.js','/quality-checklist-domain.js','/saved-drafts.js','/workqueue.js','/admin-accounts.js','/app.js','/domain.js','/style.css','/work-requests.js','/worker-pages.js','/passkeys.js','/auth-diagnostics.js','/navigation.js','/drafts.js','/attendance-reports.js','/test-data-reset.js','/attendance-report.js','/attendance-view.js','/vendor/passkeys.js','/vendor/zxing.js'];
+  const assets=['/catalog-import.js','/operations-domain.js','/operations.js','/form-feedback.js','/quality-checklist.js','/quality-checklist-domain.js','/saved-drafts.js','/workqueue.js','/notices.js','/admin-accounts.js','/app.js','/domain.js','/style.css','/work-requests.js','/worker-pages.js','/passkeys.js','/auth-diagnostics.js','/navigation.js','/drafts.js','/attendance-reports.js','/test-data-reset.js','/attendance-report.js','/attendance-view.js','/vendor/passkeys.js','/vendor/zxing.js'];
   check(pages.includes(path)||assets.includes(path)||Object.hasOwn(installAssets,path),404,'페이지를 찾을 수 없습니다.');
   await consistent(db,tx.revision);
   const assetUrl=new URL(pages.includes(path)?'/index.html':path,config.origin);

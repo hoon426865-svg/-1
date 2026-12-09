@@ -44,7 +44,7 @@ class OperationsUpgradeTests(unittest.TestCase):
     def apply_to_fixture(self, name):
         self.db.executescript((self.root / name / 'migration.sql').read_text())
 
-    def test_stage_six_backfills_seven_through_eleven_preserving_existing_rows(self):
+    def test_stage_six_backfills_seven_through_twelve_preserving_existing_rows(self):
         before = {name: upgrade.digest(self.db, name) for name in ['users', 'employees', 'production', 'audit', 'sessions', 'worker_revision']}
         report = self.run_plan()
         self.assertEqual(report['pending_migrations'], upgrade.KNOWN_MIGRATIONS[6:])
@@ -88,16 +88,64 @@ class OperationsUpgradeTests(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT count(*) FROM ops_deliveries').fetchone()[0], 0)
         self.assertEqual(self.run_plan('again', expect_current=True)['pending_migrations'], [])
 
-    def test_stages_nine_ten_and_eleven_are_detected_individually(self):
+    def test_stages_nine_through_twelve_are_detected_individually(self):
         for file in upgrade.MIGRATIONS[6:9]:
             self.db.executescript(file.read_text())
-        for stage in (9, 10, 11):
+        for stage in (9, 10, 11, 12):
             report = self.run_plan('stage-' + str(stage))
             self.assertEqual(report['detected_stage'], stage)
             self.assertEqual(report['pending_migrations'], upgrade.KNOWN_MIGRATIONS[stage:])
-            if stage < 11:
+            if stage < 12:
                 self.db.executescript(upgrade.MIGRATIONS[stage].read_text())
         self.assertEqual(self.run_plan('complete', expect_current=True)['pending_migrations'], [])
+
+    def test_stage_eleven_adds_notices_without_changing_checklists_or_drafts(self):
+        for file in upgrade.MIGRATIONS[6:11]:
+            self.db.executescript(file.read_text())
+        self.db.executescript("""
+            INSERT INTO ops_items(id,drawing,name,model,kind,unit,supplier,source,criteria,warnings,checklist)
+            VALUES('checked-part','GC9-PR-9002','합성 검사표 품목','TEST','part','EA','','','합성 기준','','[{"id":"visual","label":"합성 외관","criterion":"합성 기준","type":"check"}]');
+            INSERT INTO form_drafts(user_id,kind,fields_json,version,updated_at,expires_at)
+            VALUES('u1','work-request','{"reason":"보존할 합성 초안"}',3,'2026-12-01T01:00:00Z',9999999999999);
+            INSERT INTO form_drafts(user_id,kind,fields_json,version,updated_at,expires_at)
+            VALUES('admin','as-delivery',NULL,4,'2026-12-01T01:00:00Z',9999999999999);
+        """)
+        tables = [r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+        before = {name: upgrade.digest(self.db, name) for name in tables}
+        report = self.run_plan('notice-upgrade')
+        self.assertEqual(report['detected_stage'], 11)
+        self.assertEqual(report['pending_migrations'], ['0012_notices.sql'])
+        self.apply_to_fixture('notice-upgrade')
+        self.assertEqual(before, {name: upgrade.digest(self.db, name) for name in tables})
+        self.assertEqual(self.db.execute('SELECT count(*) FROM notices').fetchone()[0], 0)
+        self.assertEqual(self.run_plan('notice-again', expect_current=True)['pending_migrations'], [])
+
+    def test_stage_twelve_preserves_notice_status_dates_and_versions_on_repeat(self):
+        for file in upgrade.MIGRATIONS[6:12]:
+            self.db.executescript(file.read_text())
+        for index, status in enumerate(('draft', 'published', 'archived'), 1):
+            self.db.execute("""INSERT INTO notices(id,title,body,important,status,starts_on,ends_on,created_by,updated_by,created_at,updated_at,version)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", ('notice-'+str(index), '합성 '+status, "보존할 공지 내용 '\n두 번째 줄", index % 2,
+                status, '2026-12-09', '2026-12-31', 'admin', 'admin', '2026-12-09T01:00:00Z', '2026-12-09T02:00:00Z', index))
+        before = upgrade.digest(self.db, 'notices')
+        report = self.run_plan('notice-current', expect_current=True)
+        self.assertEqual(report['detected_stage'], 12)
+        self.assertEqual(report['pending_migrations'], [])
+        self.assertEqual(report['table_hashes']['notices'], before)
+        self.apply_to_fixture('notice-current')
+        self.assertEqual(upgrade.digest(self.db, 'notices'), before)
+
+    def test_partial_notice_table_or_missing_protection_is_rejected(self):
+        for file in upgrade.MIGRATIONS[6:11]:
+            self.db.executescript(file.read_text())
+        self.db.execute('CREATE TABLE notices(id TEXT PRIMARY KEY)')
+        with self.assertRaisesRegex(ValueError, 'partially applied'):
+            self.run_plan('partial-notices')
+        self.db.execute('DROP TABLE notices')
+        self.db.executescript(upgrade.MIGRATIONS[11].read_text())
+        self.db.execute('DROP TRIGGER revision_notices_update')
+        with self.assertRaisesRegex(ValueError, 'partially applied'):
+            self.run_plan('missing-notice-trigger')
 
     def test_column_addition_does_not_report_false_live_item_changes(self):
         for file in upgrade.MIGRATIONS[6:9]:
